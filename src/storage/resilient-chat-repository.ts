@@ -29,6 +29,14 @@ export class ResilientChatRepository implements ChatRepository {
     return this.#run((repository) => repository.addMessage(message));
   }
 
+  replaceMessageIfPresent(message: LinkMessage): Promise<boolean> {
+    return this.#run(repository => repository.replaceMessageIfPresent(message));
+  }
+
+  getMessage(peerNumber: number, id: string): Promise<LinkMessage | undefined> {
+    return this.#run(repository => repository.getMessage(peerNumber, id));
+  }
+
   getMessages(peerNumber: number, limit?: number): Promise<LinkMessage[]> {
     return this.#run((repository) => repository.getMessages(peerNumber, limit));
   }

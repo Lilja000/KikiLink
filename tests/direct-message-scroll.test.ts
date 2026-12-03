@@ -4,6 +4,7 @@ import type {BCAdapter} from '../src/bc/adapter';
 import type {CloudClient} from '../src/cloud/client';
 import {CommunityService} from '../src/cloud/community';
 import {CloudPanel} from '../src/cloud/panel';
+import {CloudDirect} from '../src/cloud/direct';
 import {MemoryKeyValueStorage, SettingsStore} from '../src/core/settings';
 import {ChatService} from '../src/modules/link-chat/chat-service';
 import {LinkChatView} from '../src/modules/link-chat/view';
@@ -35,7 +36,7 @@ async function setup(platformPreview=true, readingLine=false) {
     getCurrentRoomName:()=>undefined,isInChatRoom:()=>false,canSendBeep:()=>true,isReady:()=>true,sendBeep:vi.fn(),
   } as unknown as BCAdapter;
   const storage=new MemoryKeyValueStorage(),settings=new SettingsStore(storage);
-  const service=new ChatService(new MemoryChatRepository(),settings);
+  const repository=new MemoryChatRepository(), service=new ChatService(repository,settings);
   const client={origin:'https://cloud.example.test',memberNumber:101,get connected(){return connected;},subscribe:()=>()=>{},destroy:vi.fn(),startEvents:vi.fn(),stopEvents:vi.fn(),
     peekProfile:()=>undefined,isProfileBlocked:()=>false,hasCachedAddonProfile:()=>false,profile:async()=>undefined,
     request:vi.fn(async(_method:string,path:string)=>path==='/v1/me'?{memberNumber:101}:{items:[],cursor:0,nextCursor:null}),
@@ -53,7 +54,7 @@ async function setup(platformPreview=true, readingLine=false) {
     scrollHeight:{configurable:true,get:()=>total},clientHeight:{configurable:true,value:400},
     scrollTop:{configurable:true,get:()=>top,set:(value:number)=>{top=Math.max(0,Math.min(value,total-400));}},
   });
-  return {view,root,history,image,client,adapter,service,
+  return {view,root,history,image,client,adapter,service,repository,
     expand:()=>{total=1144;},switchOwner:()=>{owner=303;},disconnect:()=>{connected=false;},
     paint:()=>{image.dispatchEvent(new Event('cloud-image-before-paint'));total=1144;image.dataset.state='ready';image.dispatchEvent(new Event('cloud-image-ready'));},
   };
@@ -142,4 +143,136 @@ it('returns to the same Direct row and opens it in reading mode on a one-pane la
   await vi.waitFor(()=>expect(root.contains(opener)).toBe(false));
   back.click();
   expect(root.activeElement).toBe(root.querySelector('.kl-chat-inbox'));
+});
+
+it('opens an old preview-only mobile thread and refreshes it when native history returns', async () => {
+  const h = await setup();
+  const peer = 321, sentAt = Date.now();
+  const conversation = { peerNumber: peer, peerName: 'Kaia', lastMessage: 'Whatever..', lastMessageAt: sentAt,
+    lastDirection: 'incoming' as const, unread: 0, pinned: false, draft: '' };
+  await h.repository.hydratePortableChats({ conversations: [conversation], messages: [] });
+  await h.view.refresh();
+  Object.defineProperty(h.root.querySelector('.kl-panel'), 'clientWidth', { configurable: true, value: 377 });
+  h.root.querySelector<HTMLButtonElement>('.kl-chat-header .kl-back')!.click();
+  const opener = h.root.querySelector<HTMLButtonElement>('[data-conversation-key="direct:321"]')!;
+  expect(opener.querySelector('.kl-conversation-preview')?.textContent).toBe('Whatever..');
+  opener.click();
+  await vi.waitFor(() => expect(h.history.querySelector('.kl-empty-copy')?.textContent).toContain('Last saved preview'));
+  expect(h.history.textContent).toContain('Whatever..');
+  expect(h.history.querySelector('.kl-message-row')).toBeNull();
+  const relationships = vi.spyOn(h.adapter, 'getPlayerRelationships').mockReturnValue(['blacklist']);
+  await h.view.onMessage(peer, false);
+  expect(h.history.textContent).not.toContain('Whatever..');
+  relationships.mockRestore();
+  await h.service.captureRecent({ peerNumber: peer, peerName: 'Kaia', direction: 'incoming',
+    content: 'Whatever..', sentAt, includeRoom: false });
+  await h.view.refresh(new Set([peer]));
+  expect(h.history.querySelector('.kl-message-row')?.textContent).toContain('Whatever..');
+  expect(h.history.querySelector('.kl-empty-copy')).toBeNull();
+  expect(h.adapter.sendBeep).not.toHaveBeenCalled();
+});
+
+it('shows history loading before receiving an empty Cloud page, then opens the new-chat state', async () => {
+  const h = await setup();
+  let loading = false, loaded = false, finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  vi.spyOn(CloudDirect.prototype, 'historyState').mockImplementation(peer =>
+    ({ available: peer === 321, loaded, loading, hasOlder: !loaded, error: '' }));
+  vi.spyOn(CloudDirect.prototype, 'loadHistory').mockImplementation(async () => {
+    loading = true;
+    await pending;
+    loading = false;
+    loaded = true;
+  });
+  await h.view.openChat(321, 'Kaia');
+  expect(h.history.textContent).toContain('Loading history');
+  expect(h.history.textContent).not.toContain('Start with a hello');
+  finish();
+  await vi.waitFor(() => expect(h.history.textContent).toContain('Start with a hello'));
+  expect(h.adapter.sendBeep).not.toHaveBeenCalled();
+});
+
+it('retains the saved preview when a manual Cloud history retry returns no records', async () => {
+  const h = await setup();
+  await h.repository.hydratePortableChats({ conversations: [{ peerNumber: 321, peerName: 'Kaia',
+    lastMessage: 'Saved on another device', lastMessageAt: Date.now(), lastDirection: 'incoming',
+    unread: 0, pinned: false, draft: '' }], messages: [] });
+  let loaded = false;
+  vi.spyOn(CloudDirect.prototype, 'historyState').mockImplementation(peer =>
+    ({ available: peer === 321, loaded, loading: false, hasOlder: !loaded, error: loaded ? '' : 'Try again' }));
+  vi.spyOn(CloudDirect.prototype, 'loadHistory').mockImplementation(async () => { loaded = true; });
+  await h.view.openChat(321, 'Kaia');
+  h.history.querySelector<HTMLButtonElement>('.kl-load-older button')!.click();
+  await vi.waitFor(() => expect(h.history.querySelector('.kl-load-older')).toBeNull());
+  expect(h.history.querySelector('.kl-empty-copy')?.textContent).toContain('Saved on another device');
+  expect(h.history.querySelector('.kl-message-row')).toBeNull();
+});
+
+it.each([false, true])('keeps all 120 displayed Direct rows mounted and the latest scroll position when history arrives (native anchoring=%s)', async nativeAnchoring => {
+  const h = await setup();
+  for (let index = 0; index < 145; index++) {
+    await h.service.capture({ direction: 'incoming', peerNumber: 202, peerName: 'Seraphine',
+      content: 'History ' + index, sentAt: Date.now() + index + 2, includeRoom: false }, true);
+  }
+  await h.view.openChat(202, 'Seraphine');
+  const rows = () => [...h.history.querySelectorAll<HTMLElement>('.kl-message-row')];
+  const original = new Set(rows());
+  expect(original.size).toBe(120);
+  let top = 400, appliedNative = false;
+  const rowHeight = 20;
+  const currentTop = () => {
+    if (nativeAnchoring && !appliedNative && rows().length > original.size) {
+      top += (rows().length - original.size) * rowHeight;
+      appliedNative = true;
+    }
+    return top;
+  };
+  Object.defineProperties(h.history, {
+    scrollTop: { configurable: true, get: currentTop, set: (n: number) => { top = n; } },
+    scrollHeight: { configurable: true, get: () => rows().length * rowHeight },
+  });
+  vi.spyOn(h.history, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 400));
+  for (const row of original) vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(0, rows().indexOf(row) * rowHeight - currentTop(), 400, rowHeight));
+  const read = h.service.getMessages.bind(h.service);
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const pending = vi.spyOn(h.service, 'getMessages').mockImplementationOnce(async (peer, limit) => {
+    await pause;
+    return read(peer, limit);
+  });
+  const detached: Node[] = [];
+  const observer = new MutationObserver(records => {
+    for (const record of records) detached.push(...[...record.removedNodes].filter(node => original.has(node as HTMLElement)));
+  });
+  observer.observe(h.history, { childList: true });
+  try {
+    h.history.querySelector<HTMLButtonElement>('.kl-load-older button')!.click();
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
+    h.history.scrollTop = 140;
+    const bubble = rows()[7]!.querySelector<HTMLElement>('.kl-message-bubble')!;
+    bubble.focus();
+    release();
+    await vi.waitFor(() => expect(h.history.getAttribute('aria-busy')).toBe('false'));
+    expect(h.history.scrollTop).toBe(140 + (rows().length - original.size) * rowHeight);
+    expect(detached).toHaveLength(0);
+    expect(h.root.activeElement).toBe(bubble);
+  } finally { observer.disconnect(); }
+});
+
+it('respects a later scroll gesture when a Direct refresh finishes reading local history', async () => {
+  const h = await setup();
+  const read = h.service.getThreadPage.bind(h.service);
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(h.service, 'getThreadPage').mockImplementationOnce(async (peer, limit) => {
+    await pause;
+    return read(peer, limit);
+  });
+  h.history.scrollTop = 400;
+  const refresh = h.view.onMessage(202, false);
+  h.history.scrollTop = 300;
+  release();
+  await refresh;
+  expect(h.history.scrollTop).toBe(300);
 });

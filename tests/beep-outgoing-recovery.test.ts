@@ -43,6 +43,35 @@ function setup() {
   return { adapter: new BCAdapter(bus, "1.0.2"), sent, transport };
 }
 
+it("keeps a native draft when the complete BC friend list rules out the recipient", async () => {
+  globalThis.Player.FriendList = [];
+  globalThis.ServerSendBeepMessage = vi.fn();
+  const { adapter } = setup();
+  try {
+    await adapter.start();
+    expect(() => adapter.sendBeep(123, "Keep this", false)).toThrow("requires a BC friend");
+    expect(globalThis.ServerSendBeepMessage).not.toHaveBeenCalled();
+    expect(adapter.sendBeep(999, "Self", false).content).toBe("Self");
+  } finally { adapter.stop(); }
+});
+
+it("preserves native replies received after a fresh offline snapshot", async () => {
+  globalThis.Player.FriendList = [123];
+  globalThis.ServerSendBeepMessage = vi.fn();
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const on = (kind: string, listener: (payload: unknown) => void) => listeners.set(kind, listener);
+  globalThis.ServerSocket = { connected: true, on, off: vi.fn() } as BCServerSocket;
+  const { adapter } = setup();
+  try {
+    await adapter.start();
+    listeners.get("AccountQueryResult")!({ Query: "OnlineFriends", Result: [] });
+    expect(() => adapter.sendBeep(123, "Keep this", false)).toThrow("unavailable for a Bondage Club Beep");
+    expect(globalThis.ServerSendBeepMessage).not.toHaveBeenCalled();
+    FriendListBeepLog.push({ MemberNumber: 123, MemberName: "Kaia", Sent: false, Time: new Date(), Message: "Just got online" });
+    expect(adapter.sendBeep(123, "Welcome", false).content).toBe("Welcome");
+  } finally { adapter.stop(); }
+});
+
 it("keeps an accepted Beep accepted if the native helper's later log write throws", async () => {
   globalThis.ServerSendBeepMessage = (target, message) => {
     ServerSend("AccountBeep", { MemberNumber: target, BeepType: "", IsSecret: true, Message: message });

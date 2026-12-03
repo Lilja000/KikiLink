@@ -2,7 +2,7 @@ import type { KeyValueStorage } from "../core/settings";
 import { chatAlertMode } from "../core/chat-alerts";
 import type { ConversationMeta, KikiLinkSettings, FeedTabAlerts } from "../core/types";
 import { conversationMuted } from "../modules/link-chat/conversation-mute";
-import { isPersonalLetter, type ChannelNotice, type CommunityService, type MailItem } from "./community";
+import { isPersonalLetter, samePersonalLetter, type ChannelNotice, type CommunityService, type MailItem } from "./community";
 import { knownMemberName } from "./profile-data";
 
 export interface InboxChat {
@@ -296,12 +296,13 @@ export class NotificationCenter {
       this.#mailGeneration = this.community.mailboxRecoveryGeneration; this.#mailEpoch++; this.#baseline = false; this.#mail.clear();
     }
     if (!this.community.mailboxLoaded || this.#destroyed) return;
-    const next = new Map(this.community.mailbox.items.map(item => [item.id, item]));
+    const previousMail = this.#mail;
+    this.#mail = new Map(this.community.mailbox.items.map(item => [item.id, item]));
     let consumed = false;
-    for (const item of next.values()) {
+    for (const item of this.#mail.values()) {
       if (item.channelId && !this.community.channelsLoaded) continue;
       if (item.kind === "personal_mail" && (!this.community.personalMail || !isPersonalLetter(item))) continue;
-      const isChat = chatMail(item), previous = this.#mail.get(item.id);
+      const isChat = chatMail(item), previous = previousMail.get(item.id);
       const key = isChat ? `${item.channelId ? "channel" : item.targetType === "direct_message" ? "direct" : "group"}:${item.targetId}` : `mail:${this.#mailGeneration ? this.#mailGeneration + ":" : ""}${item.id}:${item.updatedAt}`;
       const invitation = item.kind === "group_invitation";
       if (!this.#baseline || item.read || invitation && !item.pending) { consumed = this.#consume(key, false) || consumed; continue; }
@@ -314,21 +315,23 @@ export class NotificationCenter {
         item.kind === "friend_request" ? `${who} sent a friend request` : item.kind === "group_invitation" ? `${who} invited you to a group` : item.kind === "community_invitation" ? `${who} invited you to a community` : item.kind === "community_request" ? `${who} requested to join your community` : item.kind === "community_approved" ? "Your community join request was approved" : "New KikiLink notification";
       // Settings, access and the invitation state can change after a toast or sound was queued.
       const stillEnabled = () => {
+        const live = this.#mail.get(item.id);
+        if (!live || live.read || live.kind !== item.kind ||
+            live.targetId !== item.targetId || live.targetType !== item.targetType) return false;
+        if (live.actor !== item.actor) {
+          const grouped = item.kind === "reaction" || item.kind === "post_comment";
+          if (!grouped || live.actor !== null && this.options.blocked(live.actor)) return false;
+        }
         const { chat, feed } = this.options.settings().ui.tabAlerts;
         if (isChat && !mailKey(item)) return false;
-        if (item.kind === "swipe_mutual") return this.community.mailbox.items.some(row =>
-          row.kind === item.kind && row.id === item.id && row.actor === item.actor && row.targetId === item.targetId && !row.read);
         if (feedMail(item)) return !feedUpdateMuted(item, feed);
-        if (item.kind === "personal_mail") return this.community.personalMail && isPersonalLetter(item) && !alertsPaused(chat) &&
-          this.community.mailbox.items.some(row => isPersonalLetter(row) && row.id === item.id && row.actor === item.actor && row.targetId === item.targetId && !row.read);
-        if (invitation) return chatAlertMode(chat, "groups") !== "off" && this.community.mailbox.items.some(row =>
-          row.id === item.id && row.kind === item.kind && row.targetId === item.targetId &&
-          row.groupInvitedAt === item.groupInvitedAt && row.pending && !row.read);
+        if (item.kind === "personal_mail") return this.community.personalMail && samePersonalLetter(item, live) && !alertsPaused(chat);
+        if (invitation) return chatAlertMode(chat, "groups") !== "off" && live.groupInvitedAt === item.groupInvitedAt && live.pending;
         return true;
       };
       void this.notify({ key, category, actor: item.actor, at: item.updatedAt, text: label, peer: item.peer, groupId: item.groupId, channelId: item.channelId, mentioned: item.kind === "mention", cloud: true, mailbox: true }, stillEnabled);
     }
-    this.#baseline = true; this.#mail = next;
+    this.#baseline = true;
     if (consumed) this.#save();
   }
   openChat(chat: InboxChat): Promise<void> { return this.options.openChat(chat); }

@@ -2,8 +2,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { BCAdapter } from "../src/bc/adapter";
 import { CloudDirect } from "../src/cloud/direct";
-import { CommunityService } from "../src/cloud/community";
-import type { CloudClient } from "../src/cloud/client";
+import { CommunityService, type Relationship } from "../src/cloud/community";
+import { CloudError, type CloudClient } from "../src/cloud/client";
+import type { CloudProfile } from "../src/cloud/types";
 import { MemoryKeyValueStorage, SettingsStore } from "../src/core/settings";
 import type { LinkMessage } from "../src/core/types";
 import { ChatService } from "../src/modules/link-chat/chat-service";
@@ -18,10 +19,16 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 async function setup() {
+  let community!: CommunityService;
+  const subscribe = CommunityService.prototype.subscribe;
+  vi.spyOn(CommunityService.prototype, "subscribe").mockImplementation(function (this: CommunityService, listener) {
+    community = this;
+    return subscribe.call(this, listener);
+  });
   const adapter = {
     getMemberName: (member: number) => `Member ${member}`, getMemberNickname: () => undefined,
     getOwnMemberNumber: () => 999, getOwnName: () => "Kiki", getKnownContacts: () => [],
-    getPlayerRelationships: () => [], canSendBeep: () => true, isReady: () => true,
+    isKnownFriend: vi.fn(() => false), getPlayerRelationships: () => [], canSendBeep: () => true, isReady: () => true,
     sendBeep: vi.fn((peerNumber: number, content: string, includeRoom: boolean) => ({
       direction: "outgoing" as const, peerNumber, peerName: `Member ${peerNumber}`, content, sentAt: Date.now(), includeRoom,
     })),
@@ -31,7 +38,8 @@ async function setup() {
   const chats = new ChatService(new MemoryChatRepository(), settings);
   const view = new LinkChatView(adapter, chats, settings, "1.1.2"); views.push(view);
   const client = { memberNumber: 999, connected: false, destroy: vi.fn(), subscribe: () => () => {}, startEvents: vi.fn(), stopEvents: vi.fn(),
-    peekProfile: () => undefined, request: vi.fn(async () => ({ items: [], nextCursor: null })) } as unknown as CloudClient;
+    isProfileBlocked: vi.fn(() => false), profile: vi.fn(), peekProfile: () => undefined,
+    request: vi.fn(async () => ({ items: [], nextCursor: null })) } as unknown as CloudClient;
   view.attachCloud(client, storage);
   view.mount(); await view.openChat(123, "Member 123");
   const shadow = document.querySelector("#kikilink-root")!.shadowRoot!;
@@ -40,13 +48,28 @@ async function setup() {
   const change = (value: string) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
   const enter = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
   const capture = (text: string) => chats.capture({ direction: "outgoing", peerNumber: 123, peerName: "Member 123", content: text, includeRoom: false, sentAt: Date.now() }, true);
-  return { view, chats, shadow, input, send, change, enter, capture, adapter };
+  return { view, chats, shadow, input, send, change, enter, capture, adapter, community, client };
 }
+
+const nativeRecipient: Relationship = { memberNumber: 123, state: "none", supported: false, directMessages: false,
+  revision: 0, updatedAt: 0, canMessage: false, nativeSyncRequired: false };
+
+it("keeps a private draft when its Cloud route cannot be confirmed", async () => {
+  const h = await setup();
+  const route = deferred<boolean>();
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValueOnce(route.promise);
+  const cloud = vi.spyOn(CloudDirect.prototype, "send");
+  h.change("Private draft"); h.enter();
+  route.reject(new Error("Cannot confirm the delivery route"));
+  await vi.waitFor(() => expect(h.input.value).toBe("Private draft"));
+  expect(h.adapter.sendBeep).not.toHaveBeenCalled();
+  expect(cloud).not.toHaveBeenCalled();
+});
 
 it.each(["Another draft", "First message", "First message + different ending", "", "> Reply to Someone: A quote\nNew answer"])(
   "clears Direct immediately before async outbox work and leaves the next draft intact: %j", async next => {
     const h = await setup();
-    vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+    vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
     const gate = deferred<LinkMessage>();
     const send = vi.spyOn(CloudDirect.prototype, "send").mockReturnValueOnce(gate.promise);
     h.change("First message"); h.enter();
@@ -63,7 +86,7 @@ it.each(["Another draft", "First message", "First message + different ending", "
 
 it("restores a rejected Direct submission and reply only when the new draft was never edited", async () => {
   const h = await setup();
-  vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
   const gate = deferred<LinkMessage>();
   vi.spyOn(CloudDirect.prototype, "send").mockReturnValueOnce(gate.promise);
   const reply = "> Reply to Snowy: Quoted text\nMy reply";
@@ -83,7 +106,7 @@ it("restores a rejected Direct submission and reply only when the new draft was 
 
 it.each(["Next message", "First message", ""])("retains a failed Direct submission separately from edited draft %j, with explicit retry", async next => {
   const h = await setup();
-  vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
   const gate = deferred<LinkMessage>();
   const send = vi.spyOn(CloudDirect.prototype, "send").mockReturnValueOnce(gate.promise);
   h.change("First message"); h.enter(); h.change(next);
@@ -103,7 +126,7 @@ it.each(["Next message", "First message", ""])("retains a failed Direct submissi
 
 it("does not consume an identical next Direct draft when returning to the sender before a late response", async () => {
   const h = await setup();
-  vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
   const gate = deferred<LinkMessage>();
   vi.spyOn(CloudDirect.prototype, "send").mockReturnValueOnce(gate.promise);
   h.change("First message"); h.enter(); h.change("First message");
@@ -118,25 +141,60 @@ it("does not consume an identical next Direct draft when returning to the sender
 
 
 it("detaches before a slow relationship lookup, then submits only the captured text", async () => {
-  let community!: CommunityService;
-  const subscribe = CommunityService.prototype.subscribe;
-  vi.spyOn(CommunityService.prototype, "subscribe").mockImplementation(function (this: CommunityService, listener) {
-    community = this;
-    return subscribe.call(this, listener);
-  });
   const h = await setup();
-  community.supported = true;
-  const gate = deferred<undefined>();
-  vi.spyOn(community, "get").mockReturnValueOnce(gate.promise);
+  h.community.supported = true;
+  const gate = deferred<Relationship>();
+  vi.spyOn(h.community, "get").mockReturnValueOnce(gate.promise);
   h.change("Original text"); h.enter();
   expect(h.input.value).toBe(""); expect(h.adapter.sendBeep).not.toHaveBeenCalled();
   h.change("Edited middle of next message");
   h.input.setSelectionRange(7, 13);
-  gate.resolve(undefined);
+  gate.resolve(nativeRecipient);
   await vi.waitFor(() => expect(h.send.disabled).toBe(false));
   expect(h.adapter.sendBeep).toHaveBeenCalledWith(123, "Original text", false);
   expect(h.input.value).toBe("Edited middle of next message");
   expect(h.input.selectionStart).toBe(7); expect(h.input.selectionEnd).toBe(13);
+});
+
+it.each(["native only", "addon without Cloud friendship"])("sends a native friend's text by ordinary Beep: %s", async kind => {
+  const h = await setup();
+  h.community.supported = h.community.directEnabled = true;
+  vi.mocked(h.adapter.isKnownFriend).mockReturnValue(true);
+  if (kind === "native only") {
+    vi.spyOn(h.community, "get").mockRejectedValue(new CloudError("not_found", 404));
+    vi.mocked(h.client.profile).mockResolvedValue({ memberNumber: 123, isDefault: true } as CloudProfile);
+  } else {
+    const row = { ...nativeRecipient, supported: true, directMessages: true };
+    h.community.relationships.set(123, row);
+    vi.spyOn(h.community, "get").mockResolvedValue(row);
+  }
+  const cloud = vi.spyOn(CloudDirect.prototype, "send");
+  h.change("Ordinary Beep"); h.enter();
+  await vi.waitFor(() => expect(h.send.disabled).toBe(false));
+  expect(h.adapter.sendBeep).toHaveBeenCalledExactlyOnceWith(123, "Ordinary Beep", false);
+  if (kind === "native only") expect(h.client.profile).toHaveBeenCalledWith(123, true, { independent: true });
+  expect(cloud).not.toHaveBeenCalled();
+  expect((await h.chats.getMessages(123)).map(row => row.content)).toEqual(["Ordinary Beep"]);
+});
+
+it.each(["remote block", "wrong profile", "lookup interrupted", "revoked"])("keeps the draft and never falls back to native on %s", async reason => {
+  const h = await setup();
+  h.community.supported = h.community.directEnabled = true;
+  vi.mocked(h.adapter.isKnownFriend).mockReturnValue(true);
+  if (reason === "revoked") {
+    const row: Relationship = { ...nativeRecipient, state: "revoked", supported: true, directMessages: true };
+    h.community.relationships.set(123, row);
+    vi.spyOn(h.community, "get").mockResolvedValue(row);
+  } else {
+    h.community.relationships.set(123, nativeRecipient);
+    vi.spyOn(h.community, "get").mockRejectedValue(new CloudError("not_found", reason === "lookup interrupted" ? 503 : 404));
+    if (reason === "wrong profile") vi.mocked(h.client.profile).mockResolvedValue({ memberNumber: 456, isDefault: true } as CloudProfile);
+    else vi.mocked(h.client.profile).mockRejectedValue(new CloudError("not_found", 404));
+  }
+  h.change("Unsent draft"); h.enter();
+  await vi.waitFor(() => expect(h.input.value).toBe("Unsent draft"));
+  expect(h.adapter.sendBeep).not.toHaveBeenCalled();
+  expect(await h.chats.getMessages(123)).toHaveLength(0);
 });
 
 it("restores a synchronous native handoff failure but does not restore an accepted send with a history error", async () => {
@@ -156,7 +214,7 @@ it("restores a synchronous native handoff failure but does not restore an accept
 
 it("discards a failed Direct submission without touching newer text or sending it", async () => {
   const h = await setup();
-  vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
   const gate = deferred<LinkMessage>();
   const send = vi.spyOn(CloudDirect.prototype, "send").mockReturnValueOnce(gate.promise);
   h.change("Failed original"); h.enter(); h.change("Keep this draft");

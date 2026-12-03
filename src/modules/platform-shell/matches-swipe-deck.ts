@@ -246,7 +246,7 @@ export function createMatchesSwipeDeck(host: HTMLElement, actions: Actions) {
         if (active()) closeModal();
       }).catch(error => {
         if (active()) { feedback.textContent = error instanceof Error ? error.message : 'Could not open this chat.'; feedback.hidden = false; }
-      }).finally(() => { if (active()) message.disabled = false; });
+      }).finally(() => { message.disabled = false; });
     },'chat');
     const friend = element('div',{className:'match-friend-action'});
     const buttons = actions.message ? [message] as HTMLElement[] : [];

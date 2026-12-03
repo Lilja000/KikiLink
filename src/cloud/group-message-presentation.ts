@@ -5,6 +5,14 @@ interface Change { id: string; at: number; text: string | null }
 interface Scope { groupId: string; conversationId: string; generation: string }
 export type GroupPresentationTarget = Pick<CloudGroup, 'id' | 'conversationId'>;
 
+export function groupAttachmentSummary(message: Pick<CloudMessage, 'mediaIds' | 'audioIds'>): string {
+  const labels: string[] = [];
+  if (message.audioIds?.length) labels.push('Audio');
+  const images = message.mediaIds?.length ?? 0;
+  if (images) labels.push(images === 1 ? 'Image' : `${images} images`);
+  return labels.join(' · ');
+}
+
 /** Device-only overlays. Cloud history, receipts and moderation always retain the original message. */
 export class GroupMessagePresentation {
   readonly #session = new Map<string, Change>();

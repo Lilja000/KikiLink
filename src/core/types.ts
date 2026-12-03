@@ -312,6 +312,8 @@ export interface LinkMessage extends BeepEvent {
   cloudId?: string;
   cloudSequence?: number;
   cloudGeneration?: string;
+  /** Unread history reached this device before its live inbox delivery. */
+  cloudInboxNotificationPending?: true;
   delivery?: "waiting" | "sent" | "delivered" | "read" | "failed";
   deliveryError?: string;
   /** Inert tagged source fields retained by explicit device ZIP import. */

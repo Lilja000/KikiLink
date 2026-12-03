@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { CloudGroupThread } from "../src/cloud/group-thread";
 import { CloudGroupInbox } from "../src/cloud/group-inbox";
 import { SocialUI } from "../src/cloud/social-ui";
 import type { CloudClient } from "../src/cloud/client";
@@ -7,6 +8,27 @@ import { CloudError } from "../src/cloud/client";
 import type { CloudGroup, CloudMessage } from "../src/cloud/types";
 import { MemoryKeyValueStorage } from "../src/core/settings";
 import type { MailItem } from "../src/cloud/community";
+
+it("skips idle group list renders while scrolling already-read history and still paints new previews", async () => {
+  const { inbox, changed } = setup(async (_method, path) => path === "/v1/groups"
+    ? { items: [group("g")] } : { items: [message(1)], nextCursor: null });
+  try {
+    await inbox.refresh();
+    inbox.markRead("g", 1);
+    changed.mockClear();
+    const render = vi.spyOn(inbox, "render");
+    for (let i = 0; i < 20; i++) inbox.markRead("g", 1);
+    for (let i = 0; i < 5; i++) inbox.observe("g", [], true);
+    expect(render).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+    inbox.observe("g", [{ ...message(1), text: "Edited preview" }], true);
+    expect(inbox.element.textContent).toContain("Edited preview");
+    expect(render).toHaveBeenCalledTimes(1);
+    inbox.observe("g", [message(2)], true);
+    expect(inbox.unreadCount("g")).toBe(0);
+    expect(render).toHaveBeenCalledTimes(2);
+  } finally { inbox.destroy(); }
+});
 
 it("keeps a failed group read cursor for retry and reports failure to explicit mark-all", async () => {
   let fail = true;
@@ -35,8 +57,82 @@ function setup(handler: (method: string, path: string, body?: unknown) => Promis
   const ui = new SocialUI({ client, run: async action => { await action(); }, image: () => document.createElement("div"), openProfile: vi.fn(), isBlocked: n => n === 303 });
   const select = vi.fn(), changed = vi.fn();
   const inbox = new CloudGroupInbox(client, ui, storage, { platformPreview, select, changed, inviteChanged: async () => {} });
-  return { inbox, client, request, select, changed, disconnect: () => { connected = false; inbox.clear(); }, reconnect: () => { connected = true; } };
+  return { inbox, ui, client, request, select, changed, disconnect: () => { connected = false; inbox.clear(); }, reconnect: () => { connected = true; } };
 }
+
+it.each([
+  { at: "submit", restored: false }, { at: "submit", restored: true },
+  { at: "acknowledgment", restored: false }, { at: "acknowledgment", restored: true },
+])("checks the original generation when group $at overlaps live revalidation (restored=$restored)", async ({ at, restored }) => {
+  const generation = "a".repeat(32), replacement = "b".repeat(32), id = crypto.randomUUID();
+  const metadata = (branch: string) => ({ memberNumber: 101, features: {
+    groupReadRecoveryGeneration: true, groupMutationRecoveryGeneration: true,
+  }, directRecovery: { generation: branch, restored: branch !== generation } });
+  let verify: Promise<unknown> | undefined;
+  let finishVerification!: (result: unknown) => void;
+  let acknowledge!: () => void;
+  const h = setup(async (method, path, body) => {
+    if (path === "/v1/me") return verify ?? metadata(generation);
+    if (method === "POST") return new Promise(resolve => {
+      acknowledge = () => resolve({ ...message(1, 101), ...(body as object), id, groupId: "g" });
+    });
+    const branch = path.includes(replacement) ? replacement : generation;
+    if (path.startsWith("/v1/groups/g?")) return { ...group("g"), recoveryGeneration: branch };
+    return { items: [], nextCursor: null, recoveryGeneration: branch };
+  }, undefined, 101, false, "https://cloud.example.test");
+  h.client.profile = vi.fn().mockResolvedValue({ memberNumber: 101, displayName: "Kiki" });
+  const history = await h.inbox.historyAccess();
+  const draft = { text: "Original draft", clientId: crypto.randomUUID() };
+  const thread = new CloudGroupThread(h.ui, group("g"), draft, {
+    history, enterToSend: () => true, report: vi.fn(), membershipChanged: vi.fn(),
+  });
+  document.body.append(thread.element);
+  try {
+    const submit = () => thread.send().then(() => true, () => false);
+    const startVerification = () => {
+      verify = new Promise(resolve => { finishVerification = resolve; });
+      const refresh = h.inbox.refresh(true);
+      expect(history.current()).toBe(false);
+      return refresh;
+    };
+    let sent: Promise<boolean>, refresh: Promise<void>;
+    if (at === "submit") {
+      refresh = startVerification();
+      const input = thread.element.querySelector("textarea")!;
+      input.dispatchEvent(new Event("input"));
+      expect(thread.element.querySelector<HTMLButtonElement>('button[aria-label="Send"]')?.disabled).toBe(false);
+      sent = submit();
+      expect(acknowledge).toBeUndefined();
+      finishVerification(metadata(restored ? replacement : generation));
+      await refresh;
+      if (!restored) {
+        await vi.waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+        acknowledge();
+      }
+    } else {
+      sent = submit();
+      await vi.waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+      refresh = startVerification();
+      acknowledge();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      finishVerification(metadata(restored ? replacement : generation));
+      await refresh;
+    }
+    expect(await sent).toBe(!restored);
+    expect(thread.element.querySelector(`[data-message-id="${id}"]`) !== null).toBe(!restored);
+    expect(draft.text).toBe(restored ? "Original draft" : "");
+    expect(h.request.mock.calls.filter(([method]) => method === "POST")).toHaveLength(at === "submit" && restored ? 0 : 1);
+  } finally { thread.stop(); thread.element.remove(); h.inbox.destroy(); h.ui.destroy(); }
+});
+
+it("separates group attachment labels when the last message has no caption", async () => {
+  const lastMessage = { ...message(1), text: "", audioIds: [crypto.randomUUID()], mediaIds: [crypto.randomUUID(), crypto.randomUUID()] };
+  const { inbox } = setup(async (_, path) => path === "/v1/groups" ? { items: [{ ...group("g"), lastMessage }] } : { items: [] });
+  try {
+    await inbox.refresh();
+    expect(inbox.element.querySelector('[data-group-id="g"]')?.textContent).toContain("Audio · 2 images");
+  } finally { inbox.destroy(); }
+});
 
 it("only exposes a pending invitation title from the matching fetched generation", async () => {
   const generation = "a".repeat(32);

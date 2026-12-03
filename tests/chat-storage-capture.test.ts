@@ -77,6 +77,59 @@ describe("chat capture storage failures", () => {
     repository.close();
   });
 
+  it("keeps a released, retention-evicted Cloud row out of storage when its delivery receipt arrives", async () => {
+    const repository = new MemoryChatRepository();
+    const chat = new ChatService(repository, new SettingsStore(new MemoryKeyValueStorage()));
+    await chat.restoreCloud(event, metadata, true, () => true, true);
+    await repository.trimConversation(event.peerNumber, 0);
+    const receipt = chat.updateDelivery(event.peerNumber, metadata.id, { delivery: "delivered" });
+    // Release the session copy between selecting it in the peer queue and applying the receipt.
+    await Promise.resolve();
+    await Promise.resolve();
+    chat.releaseCloudHistory(event.peerNumber);
+    await expect(receipt).resolves.toBeUndefined();
+    expect(await repository.getMessage(event.peerNumber, metadata.id)).toBeUndefined();
+    expect(await chat.getMessages(event.peerNumber)).toEqual([]);
+  });
+
+  it.each(["current", "legacy"])("keeps a %s row deleted by another tab out of storage when a receipt finishes", async format => {
+    const repository = new MemoryChatRepository();
+    const chat = new ChatService(repository, new SettingsStore(new MemoryKeyValueStorage()));
+    const { message } = await chat.captureCloud(event, metadata, false);
+    if (format === "legacy") await repository.addMessage({ ...message, content: `${message.content}\u2063LikoMAT:en\u2063` });
+    const get = repository.getMessage.bind(repository);
+    vi.spyOn(repository, "getMessage").mockImplementationOnce(async (peer, id) => {
+      const previous = await get(peer, id);
+      await repository.deleteConversation(peer);
+      return previous;
+    });
+    await expect(chat.updateDelivery(event.peerNumber, metadata.id, { delivery: "delivered" })).resolves.toBeUndefined();
+    expect(await get(event.peerNumber, metadata.id)).toBeUndefined();
+  });
+
+  it.each(["memory", "indexeddb"] as const)("updates an existing message for the same peer only in %s", async backend => {
+    if (backend === "indexeddb") installTransactionalDatabase();
+    const repository = backend === "memory" ? new MemoryChatRepository() : new IndexedDbChatRepository("replace-retained");
+    const row: LinkMessage = { ...event, id: metadata.id, read: false };
+    expect(await repository.replaceMessageIfPresent(row)).toBe(false);
+    await repository.addMessage(row);
+    expect(await repository.replaceMessageIfPresent({ ...row, peerNumber: 404, read: true })).toBe(false);
+    expect(await repository.getMessage(303, row.id)).toEqual(row);
+    expect(await repository.replaceMessageIfPresent({ ...row, read: true })).toBe(true);
+    expect(await repository.getMessage(303, row.id)).toEqual({ ...row, read: true });
+    repository.close();
+  });
+
+  it("bulk-reads only the requested conversation in chronological index order", async () => {
+    installTransactionalDatabase();
+    const repository = new IndexedDbChatRepository("full-history-lookup");
+    for (const [id, peerNumber, sentAt] of [["z", 303, 20], ["b", 303, 10], ["ignored", 404, 5], ["a", 303, 10]] as const) {
+      await repository.addMessage({ ...event, id, peerNumber, sentAt, read: false });
+    }
+    expect((await repository.getMessages(303, Number.MAX_SAFE_INTEGER)).map(row => row.id)).toEqual(["a", "b", "z"]);
+    repository.close();
+  });
+
   it("commits retention with the captured pair without pruning another peer", async () => {
     installTransactionalDatabase();
     const repository = new IndexedDbChatRepository("capture-retention");
@@ -141,9 +194,26 @@ function installTransactionalDatabase(): {
               });
             },
             get(key: IDBValidKey) { return request(() => structuredClone(staged[name]!.get(key))); },
+            openCursor(key: IDBValidKey) {
+              return request(() => {
+                const value = staged[name]!.get(key);
+                return value ? { value: structuredClone(value), update: (replacement: LinkMessage) =>
+                  request(() => staged[name]!.set(key, structuredClone(replacement))) } : null;
+              });
+            },
             getAll() { return request(() => [...staged[name]!.values()].map(value => structuredClone(value))); },
             index() {
               return {
+                getAll(range: { lower: number[]; upper: number[] }) {
+                  return request(() => [...staged[name]!.values() as Iterable<LinkMessage>]
+                    .filter(row => row.peerNumber === range.lower[0] && row.sentAt >= range.lower[1]! && row.sentAt <= range.upper[1]!)
+                    .sort((left, right) => left.sentAt - right.sentAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+                    .map(row => structuredClone(row)));
+                },
+                count(range: { lower: number[]; upper: number[] }) {
+                  return request(() => [...staged[name]!.values() as Iterable<LinkMessage>]
+                    .filter(value => value.peerNumber === range.lower[0] && value.sentAt >= range.lower[1]! && value.sentAt <= range.upper[1]!).length);
+                },
                 openCursor(range: { lower: number[]; upper: number[] }, direction: string) {
                   let rows: LinkMessage[] | undefined;
                   let index = 0;

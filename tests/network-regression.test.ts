@@ -150,6 +150,7 @@ describe("BC outgoing regression", () => {
   });
   it("records only attributed calls, exact UTF-8 payload size and reasons without private contents", () => {
     bcTrafficAudit.start();
+    Player.FriendList!.push(202);
     adapter.sendBeep(202, "Private 🦊 text", false);
     ServerSend("AccountBeep", { MemberNumber: 202, Message: "Foreign addon" });
     presence.setTyping(202, true); vi.advanceTimersByTime(1_801); presence.setTyping(202, true); presence.setTyping(202, false, true);
@@ -177,6 +178,7 @@ describe("BC outgoing regression", () => {
     vi.stubGlobal("ServerSocket", replacement); vi.advanceTimersByTime(2_001);
     send.mockImplementation((event, data) => { for (const fn of outgoing) fn(event, data); });
     bcTrafficAudit.start();
+    Player.FriendList!.push(202);
     adapter.sendBeep(202, "Private", false);
     expect(bcTrafficAudit.snapshot()).toMatchObject({ socketObserverAvailable: true, total: 1 });
     expect(bcTrafficAudit.snapshot().entries[0]!.boundary).toBe("socket-outgoing");

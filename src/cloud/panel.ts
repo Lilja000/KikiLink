@@ -141,6 +141,8 @@ export class CloudPanel {
   #surfaces = new Map<CloudTab, { nodes: Node[]; tabs: Node[]; scroll: number }>();
   #completedTab: CloudTab | undefined;
   #groupUpdateTimer: ReturnType<typeof setTimeout> | undefined;
+  #groupUpdateDue = 0;
+  #lastGroupUpdate = -Infinity;
   #feedUpdateTimer: ReturnType<typeof setTimeout> | undefined;
   #feedUpdating = false;
   #feedDirty = false;
@@ -322,8 +324,19 @@ export class CloudPanel {
         void this.#run(() => this.refresh());
       } else if (kind === "groups" || kind === "read" || kind === "ready") {
         this.inbox.invalidate();
-        if (this.#groupUpdateTimer === undefined) this.#groupUpdateTimer = setTimeout(() => {
+        const now = performance.now();
+        const activeThread = kind === "groups" && this.#refreshMessages && this.#tab === "groups" && !this.element.hidden;
+        // Wake the open thread on the first hint. Bursts still share one trailing
+        // refresh per 500 ms, including a slower read hint already in the queue.
+        const due = activeThread ? Math.max(now, this.#lastGroupUpdate + 500) : now + 500;
+        if (this.#groupUpdateTimer !== undefined) {
+          if (this.#groupUpdateDue <= due) return;
+          clearTimeout(this.#groupUpdateTimer);
+        }
+        this.#groupUpdateDue = due;
+        this.#groupUpdateTimer = setTimeout(() => {
           this.#groupUpdateTimer = undefined;
+          this.#lastGroupUpdate = performance.now();
           if (this.#destroyed) return;
           void this.#run(async () => {
             await this.inbox.refresh();
@@ -334,7 +347,7 @@ export class CloudPanel {
               } else if (this.#refreshMessages) await this.#refreshMessages();
             }
           });
-        }, 500);
+        }, due - now);
       } else if (kind === "feed") this.#invalidateFeed();
     });
     this.element.append(
@@ -519,6 +532,7 @@ export class CloudPanel {
           "Cloud is temporarily unavailable. Your current draft is kept. BC and the existing KikiLink features remain available.",
         revision_conflict:
           "This content changed in another session. Refresh before saving again.",
+        sent_group_history_unavailable: "Your message was sent. Group history could not refresh.",
         membership_changed:
           "The group membership changed. Refresh the group before sending; your draft is kept.",
         recovery_generation_required:

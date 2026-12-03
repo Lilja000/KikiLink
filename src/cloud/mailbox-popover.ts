@@ -6,7 +6,7 @@ import {SocialUI} from './social-ui';
 import { element } from "./dom";
 import { knownMemberName } from "./profile-data";
 import { anchorSurface } from "../utils/anchored-surface";
-import { focusedElement } from "../utils/dom";
+import { focusedElement, reconcileChildren } from "../utils/dom";
 import { kikiIcon, type KikiLinkIconName } from "../modules/link-chat/icons";
 import { countBadge, updateBadge } from "../modules/link-chat/badge";
 import { searchField } from "../modules/platform-shell/browse-controls";
@@ -58,6 +58,7 @@ export class MailboxPopover {
   readonly #unsubscribe: () => void;
   readonly #unsubscribeProfiles?: () => void;
   readonly #updateActor = new WeakMap<HTMLElement, () => void>();
+  readonly #rowSignatures = new WeakMap<HTMLElement, string>();
   readonly #pending = new Set<string>();
   readonly #confirmedInvitations = new Set<string>();
   readonly #invitationAttempts = new WeakMap<GroupManagementDraft, InlineInvitationResponse>();
@@ -163,7 +164,7 @@ export class MailboxPopover {
       this.#bellSession++;
       this.toastHost.replaceChildren();
     }
-    this.render();
+    this.render(true);
     if (opening) {
       this.element.showModal();
       this.#watchPopoverPosition();
@@ -217,6 +218,8 @@ export class MailboxPopover {
     this.#scrollRoot = undefined;
     this.#anchorRect = undefined;
     this.toastHost.replaceChildren();
+    if (this.options.platformPreview && !this.element.open && this.element.childElementCount > 1)
+      this.element.replaceChildren(this.toastHost);
     this.#filtersExpanded = false;
     this.button.setAttribute("aria-expanded", "false");
   }
@@ -291,7 +294,11 @@ export class MailboxPopover {
       if (this.#destroyed || this.#pending.has(lock) || (!options.local && !this.#current())) return;
       this.#pending.add(lock); this.#actionError = "";
       for (const root of [this.element, this.inlineElement]) for (const control of root.querySelectorAll<HTMLButtonElement>("[data-mail-lock]")) {
-        if (control.dataset.mailLock === lock) control.disabled = true;
+        if (control.dataset.mailLock === lock) {
+          control.disabled = true;
+          const row = control.closest<HTMLElement>(".kl-mailbox-item");
+          if (row) this.#rowSignatures.delete(row);
+        }
       }
       void Promise.resolve().then(() => {
         if (!options.local && generation !== this.community.mailboxRecoveryGeneration) throw new MailboxRecoveryError();
@@ -305,6 +312,7 @@ export class MailboxPopover {
 
   #restartResults(): void {
     this.#displayLimit = 40;
+    this.inlineElement.scrollTop = 0;
     const list = this.inlineElement.querySelector<HTMLElement>(".kl-mailbox-list");
     if (list) list.scrollTop = 0;
   }
@@ -502,16 +510,19 @@ export class MailboxPopover {
         row.dataset.mailActor = String(actor);
         let name = who;
         this.#updateActor.set(row, () => {
-          const copy = this.#mailCopy(item, true);
-          if (copy.who === name) return;
-          name = copy.who;
-          open.querySelector(".kl-inbox-title strong")!.textContent = copy.title;
-          open.querySelector(".kl-inbox-source > span")!.textContent = copy.source;
-          open.setAttribute("aria-label", `${copy.title}${item.read ? "" : ", unread"}${muted ? ", muted" : ""}`);
-          if (description && invitationText === invitation && invitation && copy.invitation) description.textContent = copy.invitation;
+          const latest = knownMemberName(this.community, actor, item.mailSenderName);
+          const changed = name !== latest;
+          if (changed) {
+            name = latest;
+            const copy = this.#mailCopy(item, true);
+            open.querySelector(".kl-inbox-title strong")!.textContent = copy.title;
+            open.querySelector(".kl-inbox-source > span")!.textContent = copy.source;
+            open.setAttribute("aria-label", `${copy.title}${item.read ? "" : ", unread"}${muted ? ", muted" : ""}`);
+            if (description && invitationText === invitation && invitation && copy.invitation) description.textContent = copy.invitation;
+          }
           const avatar = open.querySelector<HTMLElement>(".kl-inbox-item-icon")!;
           if (this.options.renderAvatar) this.options.renderAvatar(avatar, name, actor);
-          else avatar.textContent = [...name][0]?.toLocaleUpperCase() ?? "?";
+          else if (changed) avatar.textContent = [...name][0]?.toLocaleUpperCase() ?? "?";
         });
       }
       if (!item.read) row.append(this.#action("Mark as read", `read-${item.id}`, () => {
@@ -601,6 +612,11 @@ export class MailboxPopover {
     this.#presentRow(open, { title: chat.title, source: this.#chatSource(chat), icon: chat.groupId ? "group-add" : "chat",
       name: chat.title, actor: chat.peer ?? null, at, unread: unread > 0, muted,
       ...(detailsText ? { preview: element("span", { className: "kl-inbox-preview", text: detailsText }) } : {}) });
+    if (chat.peer && this.options.renderAvatar) {
+      const avatar = open.querySelector<HTMLElement>(".kl-inbox-item-icon")!;
+      const peer = chat.peer;
+      this.#updateActor.set(row, () => this.options.renderAvatar?.(avatar, chat.title, peer));
+    }
     if (detailsText) open.setAttribute("aria-label", `${chat.title} · ${detailsText}${muted ? ", muted" : ""}`);
     row.append(open);
     if (unread > 0) row.append(this.#action("Mark as read", `read-${chat.key}`, () => this.options.notifications?.readChat(chat),
@@ -689,8 +705,7 @@ export class MailboxPopover {
     const filter = preview ? this.#filter : "all";
     const mailOnly = filter === "mail";
     const unavailableMail = mailOnly && !this.community.personalMail;
-    const pageScroll = surface.scrollTop;
-    const listScroll = surface.querySelector(".kl-mailbox-list")?.scrollTop ?? 0;
+    const oldList = surface.querySelector<HTMLElement>(".kl-mailbox-list");
     const active = focusedElement(surface);
     const focused = active && surface.contains(active) ? active : null;
     const focusKey = focused?.dataset.mailAction;
@@ -741,7 +756,10 @@ export class MailboxPopover {
     }
     if (!inline) header.append(this.#action("Close", "close", () => this.close(), { icon: "close", iconOnly: true, local: true }));
     const status = element("p", { className: "kl-mailbox-status kl-cloud-status", role: "status" });
-    const list = element("div", { className: "kl-mailbox-list" }); list.setAttribute("aria-busy", String(this.#loading && !unavailableMail));
+    const list = oldList ?? element("div", { className: "kl-mailbox-list" });
+    const busy = String(this.#loading && !unavailableMail);
+    if (list.getAttribute("aria-busy") !== busy) list.setAttribute("aria-busy", busy);
+    const listChildren: HTMLElement[] = [];
     const showMail = (item: MailItem) => !compact || !snapshot?.mutedMail?.has(item.id);
     const sourceChats = mailOnly ? [] : (snapshot?.chats ?? []).filter(chat => !compact || (chat.alertEligible ?? !chat.muted));
     const mail = (snapshot?.mail ?? this.community.mailbox.items).filter(item => showMail(item) && (item.kind === "personal_mail"
@@ -755,7 +773,7 @@ export class MailboxPopover {
     else if (unavailableMail) status.textContent = "Mail is unavailable on this Cloud server.";
     else if (emptyInbox && this.#loading) status.textContent = "Loading notifications…";
     else if (showLoadError) {
-      list.append(element("section", { className: "kl-mailbox-empty kl-inbox-load-error" },
+      listChildren.push(element("section", { className: "kl-mailbox-empty kl-inbox-load-error" },
         kikiIcon("notifications"),
         element("h2", { text: "Inbox couldn’t load" }),
         element("p", { className: "kl-inbox-load-diagnostic", role: "status", text: this.#loadError }),
@@ -819,59 +837,96 @@ export class MailboxPopover {
         });
         empty.append(showAll);
       }
-      list.append(empty);
-      if (!preview) list.firstElementChild?.append(element("span", { text: "New KikiLink notifications will appear here." }));
+      listChildren.push(empty);
+      if (!preview) empty.append(element("span", { text: "New KikiLink notifications will appear here." }));
     }
     if (inline && !items.length && !chats.length && this.#loading && status.textContent === "Loading notifications…") {
       status.classList.add("kl-sr-only");
       const skeleton = element("div", { className: "kl-inbox-rows kl-inbox-loading", ariaHidden: "true" });
       for (let i = 0; i < 4; i++) skeleton.append(element("div", { className: "kl-inbox-skeleton" },
         element("span"), element("div", {}, element("span"), element("span"))));
-      list.append(skeleton);
+      listChildren.push(skeleton);
     }
-    const rows = [...items.map(item => ({ at: isPersonalLetter(item) ? item.createdAt : item.updatedAt, node: () => this.#row(item, surface, preview) })),
-      ...chats.map(row => ({ at: row.at, node: () => this.#chatRow(row, surface) }))];
+    const rowsTarget = preview && (items.length || chats.length)
+      ? list.querySelector<HTMLElement>('.kl-inbox-rows[role="region"]') ??
+        element("div", { className: "kl-inbox-rows", ariaLabel: "Inbox updates", role: "region" })
+      : undefined;
+    const previous = new Map<string, HTMLElement>();
+    if (rowsTarget) for (const row of rowsTarget.children) {
+      if (row instanceof HTMLElement) {
+        const key = row.dataset.inboxChat ? `chat-${row.dataset.inboxChat}` : `mail-${row.dataset.mailId}`;
+        previous.set(key, row);
+      }
+    }
+    const scope = [this.#current(), this.community.client.origin, this.community.client.memberNumber,
+      generation, inline ? this.#inlineSession : this.#bellSession];
+    const reuse = (key: string, data: unknown, create: () => HTMLElement) => {
+      const old = previous.get(key);
+      // Invitations, letter menus and expanded mention lists own separate, live action state.
+      if (!rowsTarget || data === undefined) return create();
+      const signature = JSON.stringify([scope, data, this.#pending.has(`${generation ?? "legacy"}:${key}`)]);
+      if (old && this.#rowSignatures.get(old) === signature) {
+        this.#updateActor.get(old)?.();
+        return old;
+      }
+      const node = create();
+      this.#rowSignatures.set(node, signature);
+      return node;
+    };
+    const rows = [...items.map(item => ({
+      at: isPersonalLetter(item) ? item.createdAt : item.updatedAt,
+      node: () => reuse(`mail-${item.id}`, item.pending || item.kind === "group_invitation" || item.kind === "personal_mail"
+        ? undefined : [item, snapshot?.mutedMail?.has(item.id) ?? false],
+        () => this.#row(item, surface, preview)),
+    })), ...chats.map(row => ({
+      at: row.at, node: () => reuse(`chat-${row.chat.key}`, row.chat.mentionItems?.length ? undefined : row,
+        () => this.#chatRow(row, surface)),
+    }))];
     const sorted = snapshot || preview && this.community.personalMail || compact ? rows.sort((a,b) => b.at - a.at) : rows;
     const displayed = compact ? sorted.slice(0, 6) : snapshot ? sorted.slice(0, this.#displayLimit) : sorted;
     const truncated = displayed.length < sorted.length;
-    const rowsTarget = preview && sorted.length ? element("div", { className: "kl-inbox-rows", ariaLabel: "Inbox updates", role: "region" }) : list;
-    for (const item of displayed) rowsTarget.append(item.node());
-    if (rowsTarget !== list) list.append(rowsTarget);
+    const nodes = displayed.map(item => item.node());
+    if (rowsTarget) {
+      reconcileChildren(rowsTarget, nodes);
+      listChildren.push(rowsTarget);
+    } else listChildren.push(...nodes);
     if (!unavailableMail) {
       if (!compact) {
         const moreLabel = mailOnly ? "Load more letters" : "Load more updates";
-        if (truncated) list.append(pageAction(this.#action(moreLabel, "more", () => { this.#displayLimit += 40; this.render(); }, { local: true })));
-        else if (paged && !showLoadError) list.append(pageAction(this.#action(moreLabel, "more", () => this.community.moreMail())));
+        if (truncated) listChildren.push(pageAction(this.#action(moreLabel, "more", () => { this.#displayLimit += 40; this.render(); }, { local: true })));
+        else if (paged && !showLoadError) listChildren.push(pageAction(this.#action(moreLabel, "more", () => this.community.moreMail())));
       }
       if (!mailOnly && this.#groupActions && this.#groupUI) {
         const session = inline ? this.#inlineSession : this.#bellSession;
         const current = () => this.#current() && generation === this.community.mailboxRecoveryGeneration &&
           (inline ? this.#inlineVisible && session === this.#inlineSession : this.element.open && session === this.#bellSession);
-        list.append(this.#groupActions.surface(inline ? 'inline' : 'popover', this.#groupUI, current, entry => {
+        listChildren.push(this.#groupActions.surface(inline ? 'inline' : 'popover', this.#groupUI, current, entry => {
           const response = preview && entry ? this.#invitationAttempts.get(entry) : undefined;
           return response ? this.#confirmedInvitation(response, current) : this.community.refresh();
         }));
       }
       if (!mailOnly) {
         const friendReview=inline?this.#friendReviewInline:this.#friendReviewPopover;
-        renderFriendActionQueue(friendReview,this.community);list.append(friendReview);
+        renderFriendActionQueue(friendReview,this.community);listChildren.push(friendReview);
       }
     }
+    reconcileChildren(list, listChildren);
     const footer = !inline && preview && this.options.openInbox ? element("footer", { className: "kl-inbox-footer" },
       sectionLink(this.#action("Open Inbox", "open-inbox", () => { this.close(); this.options.openInbox?.(); }, { local: true }))) : undefined;
     if (toolbar) {
-      surface.querySelector(".kl-mailbox-header")?.replaceWith(header);
-      surface.querySelector(".kl-mailbox-status")?.replaceWith(status);
-      surface.querySelector(".kl-mailbox-list")?.replaceWith(list);
-      for (const control of toolbar.querySelectorAll<HTMLElement>("[data-inbox-filter]"))
-        control.setAttribute("aria-pressed", String(control.dataset.inboxFilter === this.#filter));
+      const oldHeader = surface.querySelector(".kl-mailbox-header");
+      if (oldHeader && !oldHeader.isEqualNode(header)) oldHeader.replaceWith(header);
+      const oldStatus = surface.querySelector(".kl-mailbox-status");
+      if (oldStatus && !oldStatus.isEqualNode(status)) oldStatus.replaceWith(status);
+      for (const control of toolbar.querySelectorAll<HTMLElement>("[data-inbox-filter]")) {
+        const pressed = String(control.dataset.inboxFilter === this.#filter);
+        if (control.getAttribute("aria-pressed") !== pressed) control.setAttribute("aria-pressed", pressed);
+      }
     } else {
       const children = [header, ...(inline ? [status, this.#searchToolbar(), this.#resultsStatus] :
         popupFilters ? [popupFilters, status] : [status]), list, ...(footer ? [footer] : [])];
-      if (this.toastHost.parentElement === surface) {
-        for (const child of [...surface.children]) if (child !== this.toastHost) child.remove();
-        this.toastHost.before(...children);
-      } else surface.replaceChildren(...children);
+      if (this.toastHost.parentElement === surface) children.push(this.toastHost);
+      reconcileChildren(surface, children);
     }
     if (inline) {
       const tools = surface.querySelector(".kl-inbox-toolbar")!;
@@ -885,9 +940,7 @@ export class MailboxPopover {
         ? `${count} ${count === 1 ? "update" : "updates"}${paged || truncated ? " shown" : ""}` : "";
       if (this.#resultsStatus.textContent !== announcement) this.#resultsStatus.textContent = announcement;
     }
-    if (inline) surface.scrollTop = pageScroll;
-    list.scrollTop = listScroll;
-    if (focusKey && !toolbar?.contains(focused)) {
+    if (focusKey && focusedElement(surface) !== focused && !toolbar?.contains(focused)) {
       const popoverControls = !inline && preview ? this.#popoverControls() : undefined;
       const actions = popoverControls ?? [...surface.querySelectorAll<HTMLButtonElement | HTMLInputElement>("[data-mail-action]")]
         .filter(control => !control.disabled);
@@ -897,14 +950,14 @@ export class MailboxPopover {
     }
   }
 
-  render(): void {
+  render(renderPopover = this.element.open || !this.#inlineVisible): void {
     if (this.#destroyed) return;
     if(!this.community.client.connected)this.#groupActions?.clear();
     else if(this.community.groupManagementSource)this.#groupActions?.observe(this.community.groupManagementSource);
     const keys = new Set(this.options.notifications?.snapshot.chats.filter(chat => chat.mentionItems?.length).map(chat => chat.key));
     for (const key of this.#mentionLimits.keys()) if (!keys.has(key)) this.#mentionLimits.delete(key);
     this.#updateTrigger();
-    this.#renderSurface(this.element, false);
+    if (renderPopover) this.#renderSurface(this.element, false);
     if (this.#inlineVisible) this.#renderSurface(this.inlineElement, true);
     this.#reposition();
   }

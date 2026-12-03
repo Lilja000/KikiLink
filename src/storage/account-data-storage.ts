@@ -279,6 +279,11 @@ export class AccountDataStorage implements KeyValueStorage {
     return {...merged,clearedAt,prunedBefore:Math.max(merged.prunedBefore,clearedAt > 0 ? nextTimestamp(clearedAt) : 0)};
   }
 
+  allowsRecentBeep(peerNumber: number, sentAt: number): boolean {
+    const policy = this.#state.chatPolicy;
+    return !policy || messageSurvivesPolicy({ peerNumber, sentAt }, policy);
+  }
+
   prepareDeviceHistoryImport(): void {
     if (this.#destroyed || !this.#writeVerifiedLocal(CHAT_DIRTY_KEY,'1')) throw new Error('Chat synchronization recovery could not be saved. No history was changed.');
     this.markChatChanged();
@@ -651,6 +656,7 @@ export class AccountSyncedChatRepository implements ChatRepository {
 
   deviceHistoryDatabase(owner: number): string | undefined { return owner === this.account.memberNumber ? this.repository.deviceHistoryDatabase?.(owner) : undefined; }
   deviceHistoryImportPolicy(): PortableChatPolicy { return this.account.deviceHistoryImportPolicy(); }
+  allowsRecentBeep(peerNumber: number, sentAt: number): boolean { return this.account.allowsRecentBeep(peerNumber, sentAt); }
   prepareDeviceHistoryImport(): void { this.account.prepareDeviceHistoryImport(); }
 
   async captureMessage(message: LinkMessage, conversation: ConversationMeta, keepNewest: number): Promise<ChatCaptureResult> {
@@ -669,6 +675,16 @@ export class AccountSyncedChatRepository implements ChatRepository {
   async addMessage(message: LinkMessage): Promise<void> {
     await this.repository.addMessage(message);
     this.account.markChatChanged();
+  }
+
+  async replaceMessageIfPresent(message: LinkMessage): Promise<boolean> {
+    const replaced = await this.repository.replaceMessageIfPresent(message);
+    if (replaced) this.account.markChatChanged();
+    return replaced;
+  }
+
+  getMessage(peerNumber: number, id: string): Promise<LinkMessage | undefined> {
+    return this.repository.getMessage(peerNumber, id);
   }
 
   getMessages(peerNumber: number, limit?: number): Promise<LinkMessage[]> {
@@ -796,16 +812,13 @@ async function capturePortableChats(
       )).map(sanitizeMessage).filter((message): message is LinkMessage => message !== undefined),
     );
   }
-  messages.sort((left, right) => right.sentAt - left.sentAt);
+  messages.sort((left, right) => left.sentAt - right.sentAt);
   if (!canSafelyCapturePortableSnapshot(repository)) {
     throw new Error("KikiLink portable chat snapshot source changed during capture");
   }
   return applyChatPolicyToPortableChats({
     conversations: conversations.map((conversation) => structuredClone(conversation)),
-    messages: messages
-      .slice(0, MAX_CLOUD_MESSAGES)
-      .sort((left, right) => left.sentAt - right.sentAt)
-      .map((message) => structuredClone(message)),
+    messages: boundPortableMessages(messages, MAX_CLOUD_MESSAGES),
   }, policy) ?? { conversations: [], messages: [] };
 }
 
@@ -1038,7 +1051,7 @@ function applyChatPolicyToPortableChats(
 }
 
 function messageSurvivesPolicy(
-  message: LinkMessage,
+  message: Pick<LinkMessage, "peerNumber" | "sentAt">,
   policy: PortableChatPolicy,
   deletedPeers = new Map(policy.deletedPeers),
   prunedPeers = new Map(policy.prunedPeers),
@@ -1143,6 +1156,23 @@ function previousTimestamp(value: number): number {
 }
 
 
+/** Reserve the newest real message from each thread before filling the remaining
+ * space with recent history. The portable format expects chronological rows. */
+function boundPortableMessages(messages: LinkMessage[], limit: number): LinkMessage[] {
+  if (messages.length <= limit) return messages;
+  const peers = new Set<number>();
+  const kept = new Set<LinkMessage>();
+  for (let i = messages.length - 1; i >= 0 && kept.size < limit; i--) {
+    const message = messages[i]!;
+    if (!peers.has(message.peerNumber)) {
+      peers.add(message.peerNumber);
+      kept.add(message);
+    }
+  }
+  for (let i = messages.length - 1; i >= 0 && kept.size < limit; i--) kept.add(messages[i]!);
+  return messages.filter(message => kept.has(message));
+}
+
 function fitPortableState(state: PortableAccountState): PortableAccountState {
   const fitted = structuredClone(state);
   let encoded = encodePortableState(fitted);
@@ -1153,7 +1183,7 @@ function fitPortableState(state: PortableAccountState): PortableAccountState {
     fitted.chats.messages.length > 0
   ) {
     const remove = Math.max(1, Math.ceil(fitted.chats.messages.length / 5));
-    fitted.chats.messages.splice(0, remove);
+    fitted.chats.messages = boundPortableMessages(fitted.chats.messages, fitted.chats.messages.length - remove);
     encoded = encodePortableState(fitted);
   }
   if (encoded && encoded.length <= MAX_CLOUD_PAYLOAD_CHARS) return fitted;

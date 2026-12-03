@@ -248,21 +248,26 @@ export class LinkChatModule implements KikiLinkModule {
   }
 
   async #importRecentBeeps(): Promise<void> {
-    if (!this.#service || !this.#view || !this.#context || !this.#isCurrentAccount()) return;
+    const service = this.#service, view = this.#view, context = this.#context;
+    if (!service || !view || !context || !this.#isCurrentAccount()) return;
+    const current = () => this.#view === view && this.#isCurrentAccount();
+    const restoredPeers = new Set<number>();
     try {
-      for (const event of this.#context.adapter.getRecentBeeps()) {
-        if (this.#context.adapter.locallyRestricted?.(event.peerNumber)) continue;
-        if (this.#context.settings.getSection("linkRoster").enabled) {
+      for (const event of context.adapter.getRecentBeeps()) {
+        if (!current()) return;
+        if (context.adapter.locallyRestricted?.(event.peerNumber)) continue;
+        if (context.settings.getSection("linkRoster").enabled) {
           this.#roster?.observePerson(event.peerNumber, event.peerName, event.sentAt);
         }
-        await this.#service.captureRecent(event);
-        const nickname = this.#context.adapter.getMemberNickname(event.peerNumber);
-        if (nickname) await this.#service.setPeerName(event.peerNumber, nickname);
+        if (await service.captureRecent(event)) restoredPeers.add(event.peerNumber);
+        if (!current()) return;
+        const nickname = context.adapter.getMemberNickname(event.peerNumber);
+        if (nickname) await service.setPeerName(event.peerNumber, nickname);
       }
-      await this.#view.refresh();
     } catch (error) {
       this.#logger.error("Failed to import recent Beeps", error);
     }
+    if (current()) await view.refresh(restoredPeers).catch(error => this.#logger.error("Failed to refresh restored Beeps", error));
   }
 
   #isCurrentAccount(): boolean {

@@ -428,7 +428,6 @@ export const MATCHING_STYLES = `
 .kl-match-breakdown article { padding: 10px 12px; border: 1px solid var(--kl-border); border-radius: 7px; background: var(--kl-input-bg); }
 .kl-match-breakdown p { margin: 5px 0 0; }
 .kl-match-private { padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--kl-border); border-radius: 7px; background: var(--kl-input-bg); }
-.kl-match-status:empty { display: none; }
 .kl-match-card:focus-within,
 .kl-match-dialog :focus-visible { outline: 2px solid var(--kl-gold); outline-offset: 3px; }
 .kl-match-original { box-sizing: border-box; max-width: 100%; max-height: 240px; overflow: auto; padding: 10px 12px; border: 1px solid var(--kl-border); border-radius: 7px; background: var(--kl-input-bg); font: inherit; font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }

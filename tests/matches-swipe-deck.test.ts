@@ -254,6 +254,30 @@ it('highlights shared choices on the visible card and clears withdrawn, late and
   expect(host.querySelector('.swipe-compatibility')?.hasAttribute('hidden')).toBe(true);
 });
 
+it('lets a confirmed mutual retry Message when the first request finished during a permission refresh', async () => {
+  let rejectMessage!: (error: Error) => void;
+  const message = vi.fn(async () => {}).mockImplementationOnce(() =>
+    new Promise<void>((_, reject) => { rejectMessage = reject; }));
+  const {host, deck} = mount(async () => ({matched:false}), {message});
+  const state = {...snapshot(), mutuals:[card(2)], mutualCount:1};
+  deck.update(state, 'mutual');
+  host.querySelector<HTMLButtonElement>('.tile')!.click();
+  const dialog = host.querySelector('dialog')!;
+  const send = dialog.querySelector<HTMLButtonElement>('[aria-label="Message"]')!;
+  send.click();
+  expect(send.disabled).toBe(true);
+  expect(deck.suspendContact()).toBe(true);
+  rejectMessage(new Error('Messaging is unavailable for this person.'));
+  await vi.waitFor(() => expect(send.disabled).toBe(false));
+  send.click();
+  expect(message).toHaveBeenCalledTimes(1);
+  expect(dialog.querySelector('[role="alert"]')?.hasAttribute('hidden')).toBe(true);
+  deck.update(state, 'mutual');
+  send.click();
+  await vi.waitFor(() => expect(dialog.open).toBe(false));
+  expect(message).toHaveBeenCalledTimes(2);
+});
+
 it('opens a mutual chat before a friend request and releases controls when the match is withdrawn', async () => {
   let allowed: (() => boolean) | undefined, listener: AbortSignal | undefined;
   const friend = vi.fn();

@@ -44,6 +44,43 @@ afterEach(() => {
 });
 
 describe("BC account-scoped KikiLink storage", () => {
+  it("keeps a quiet conversation's latest actual Beep through both portable caps and device restore", async () => {
+    globalThis.Player = { MemberNumber: 101, Name: "Kiki", FriendNames: new Map(), ExtensionSettings: {} };
+    const account = new AccountDataStorage(101, new MemoryKeyValueStorage());
+    const repository = new MemoryChatRepository();
+    await account.attachChatRepository(repository);
+    await repository.captureMessage(message(), conversation(), 100);
+    for (let peer = 400; peer < 407; peer++) {
+      for (let index = 0; index < 100; index++) {
+        const row = { ...message(), id: `${peer}-${index}`, peerNumber: peer, sentAt: peer * 100 + index, content: "x".repeat(900) };
+        await repository.captureMessage(row, { ...conversation(), peerNumber: peer, lastMessage: row.content, lastMessageAt: row.sentAt }, 100);
+      }
+    }
+    account.markChatChanged();
+    await account.flush();
+    const exported = readCloudChatState();
+    expect(exported.messages.length).toBeLessThan(600);
+    expect(new Set(exported.messages.map(row => row.peerNumber)).size).toBe(8);
+    const mobile = new AccountDataStorage(101, new MemoryKeyValueStorage());
+    const restored = new MemoryChatRepository();
+    await mobile.attachChatRepository(restored);
+    expect(await restored.getMessages(303)).toEqual([message()]);
+    await mobile.destroy();
+    await account.destroy();
+  });
+
+  it("keeps deleted Beeps out of a reopened chat when the native log replays", async () => {
+    const account = new AccountDataStorage(101, new MemoryKeyValueStorage());
+    const local = new MemoryChatRepository();
+    await account.attachChatRepository(local);
+    const chat = new ChatService(new AccountSyncedChatRepository(local, account), new SettingsStore(account));
+    await chat.captureRecent(message());
+    await chat.removeConversation(303);
+    await chat.ensureConversation(303, "Reina");
+    expect(await chat.captureRecent(message())).toBe(false);
+    expect(await chat.getThreadPage(303, 10)).toEqual({ messages: [] });
+    await account.destroy();
+  });
   it("serves a newer cloud profile from memory when browser restoration is write-denied", async () => {
     const browser = new WriteControlledStorage();
     browser.setItem(

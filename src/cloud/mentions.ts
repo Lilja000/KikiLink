@@ -1,6 +1,5 @@
 import type { MessageMention } from '../core/types';
-import type { MessageTextRange } from '../modules/link-chat/message-actions';
-import { appendFormattedText } from '../modules/link-chat/text-format';
+import { appendFormattedText, type MessageTextRange } from '../modules/link-chat/text-format';
 
 export function shiftMentions(bindings: readonly MessageMention[] | undefined, offset: number): MessageMention[] {
   return (bindings ?? []).map(m => ({ ...m, start: m.start - offset, end: m.end - offset }));

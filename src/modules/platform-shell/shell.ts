@@ -19,6 +19,7 @@ export class PlatformShell {
   #workshopNavigation: HTMLElement | undefined;
   #settingsNavigation: HTMLElement | undefined;
   #destroyed = false;
+  #navigationRendered = false;
   #state: PlatformNavigationState = { route: "home", hiddenTabs: [], activitiesEnabled: true, hasCloud: false };
   #activeSection: PlatformRoute = "home";
 
@@ -72,8 +73,18 @@ export class PlatformShell {
   }
 
   sync(state: PlatformNavigationState): void {
-    state = { ...state, route: platformDestination(state.route).id };
-    this.#state = state;
+    const route = platformDestination(state.route).id;
+    const previous = this.#state;
+    if (this.#navigationRendered && previous.route === route && previous.hasCloud === state.hasCloud &&
+        previous.activitiesEnabled === state.activitiesEnabled && Boolean(previous.profilePreview) === Boolean(state.profilePreview) &&
+        previous.hiddenTabs.length === state.hiddenTabs.length && state.hiddenTabs.every((tab, index) => tab === previous.hiddenTabs[index])) return;
+    this.#state = { ...state, route, hiddenTabs: [...state.hiddenTabs] };
+    this.#renderNavigation();
+  }
+
+  #renderNavigation(): void {
+    const state = this.#state;
+    this.#navigationRendered = true;
     const destination = platformDestination(state.route);
     const visible = visiblePlatformDestinations(state);
     const visibleIds = new Set(visible.map(item => item.id));
@@ -128,21 +139,25 @@ export class PlatformShell {
     this.#links.after(node);
     this.#resizeObserver?.observe(node);
     node.addEventListener("click", () => queueMicrotask(() => this.#revealActive()));
-    this.sync(this.#state);
+    this.#renderNavigation();
   }
   attachSettings(node: HTMLElement): void {
     this.#settingsNavigation = node;
     this.#links.after(node);
-    this.sync(this.#state);
+    this.#renderNavigation();
   }
   get currentRoute(): PlatformRoute { return this.#state.route; }
   setAddonUsers(count: number): void {
-    this.#userCount.textContent = `Addon users: ${count.toLocaleString("en-US")}`;
+    const label = `Addon users: ${count.toLocaleString("en-US")}`;
+    if (this.#userCount.textContent !== label) this.#userCount.textContent = label;
   }
   get sections() { return visiblePlatformDestinations(this.#state).filter(item => item.area === platformDestination(this.#state.route).area); }
   setConnection(label: string, connected: boolean): void {
-    this.#connection.textContent = label; this.#connection.title = `${label} · Cloud & sessions`;
-    this.#connection.dataset.connected = String(connected);
+    if (this.#connection.textContent !== label) {
+      this.#connection.textContent = label;
+      this.#connection.title = `${label} · Cloud & sessions`;
+    }
+    if (this.#connection.dataset.connected !== String(connected)) this.#connection.dataset.connected = String(connected);
   }
 
   /** Reuse the existing unread counters instead of inventing a second badge source. */

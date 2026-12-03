@@ -1,5 +1,5 @@
 import { parseMessageLinks } from "../modules/link-chat/media";
-import type { MessageTextRange } from "../modules/link-chat/message-actions";
+import type { MessageTextRange } from "../modules/link-chat/text-format";
 import type { MessageMention } from '../core/types';
 import { appendMentionText, shiftMentions } from './mentions';
 

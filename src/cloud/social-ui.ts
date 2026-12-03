@@ -37,7 +37,7 @@ export class SocialUI {
   };
   readonly #menuKeyboard = () => { this.#pressedMenu = undefined; };
   readonly #menuPointerCancel = () => { this.#pressedMenu = undefined; };
-  readonly #states = new WeakMap<HTMLElement, { profile: Author; avatar: HTMLElement; avatarButton: HTMLElement; name: HTMLElement; openMembers?: () => void }>();
+  readonly #states = new WeakMap<HTMLElement, { profile: Author; avatar: HTMLElement; avatarButton: HTMLElement; name: HTMLElement; appearanceKey?: string; openMembers?: () => void }>();
   readonly #unsubscribe: () => void;
   constructor(readonly options: SocialUIOptions) {
     document.addEventListener("pointerdown", this.#menuPointerDown, true);
@@ -106,7 +106,11 @@ export class SocialUI {
     const state = this.#states.get(root); if (!state) return;
     state.profile = profile;
     const { avatar, avatarButton, name } = state;
-    root.hidden = this.#blocked(profile.memberNumber);
+    const blocked = this.#blocked(profile.memberNumber);
+    if (root.hidden !== blocked) root.hidden = blocked;
+    const appearanceKey = JSON.stringify([loading, profile.memberNumber, profile.displayName, profile.avatarId, profile.avatarFrame, profile.avatarDecoration]);
+    if (state.appearanceKey === appearanceKey) return;
+    state.appearanceKey = appearanceKey;
     root.setAttribute("aria-busy", String(loading));
     name.querySelector("span")!.textContent = loading ? "\u00a0" : profile.displayName;
     name.dataset.loading = String(loading);

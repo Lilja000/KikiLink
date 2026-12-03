@@ -50,21 +50,9 @@ export class IndexedDbChatRepository implements ChatRepository {
       messages.put(message);
       transaction.objectStore(CONVERSATION_STORE).put(conversation);
       const range = IDBKeyRange.bound([message.peerNumber, 0], [message.peerNumber, Number.MAX_SAFE_INTEGER]);
-      let visited = 0;
-      let removed = 0;
-      let oldestRetainedAt: number | undefined;
-      const cursor = iterateCursor(messages.index(PEER_TIME_INDEX).openCursor(range, "prev"), cursor => {
-        visited += 1;
-        if (visited > keepNewest) {
-          cursor.delete();
-          removed += 1;
-        } else {
-          oldestRetainedAt = (cursor.value as LinkMessage).sentAt;
-        }
-        return true;
-      });
-      await Promise.all([cursor, done]);
-      return { removed, oldestRetainedAt };
+      const index = messages.index(PEER_TIME_INDEX);
+      const [retention] = await Promise.all([trimOldest(index, range, keepNewest), done]);
+      return retention;
     } catch (error) {
       // A synchronous put/cursor failure must also roll back already queued writes.
       try { transaction.abort(); } catch { /* The transaction has already finished/aborted. */ }
@@ -81,12 +69,46 @@ export class IndexedDbChatRepository implements ChatRepository {
     await done;
   }
 
+  async replaceMessageIfPresent(message: LinkMessage): Promise<boolean> {
+    const database = await this.#database();
+    const transaction = database.transaction(MESSAGE_STORE, "readwrite");
+    const done = transactionDone(transaction);
+    let replaced = false;
+    // Another tab may have cleared history after our caller read this message.
+    // Only update the existing key, and check its peer in the same write transaction.
+    const update = iterateCursor(transaction.objectStore(MESSAGE_STORE).openCursor(message.id), cursor => {
+      if ((cursor.value as LinkMessage).peerNumber === message.peerNumber) {
+        cursor.update(message);
+        replaced = true;
+      }
+      return false;
+    });
+    await Promise.all([update, done]);
+    return replaced;
+  }
+
+  async getMessage(peerNumber: number, id: string): Promise<LinkMessage | undefined> {
+    const database = await this.#database();
+    const transaction = database.transaction(MESSAGE_STORE, "readonly");
+    const [message] = await Promise.all([
+      requestResult<LinkMessage | undefined>(transaction.objectStore(MESSAGE_STORE).get(id)),
+      transactionDone(transaction),
+    ]);
+    return message?.peerNumber === peerNumber ? message : undefined;
+  }
+
   async getMessages(peerNumber: number, limit = 200): Promise<LinkMessage[]> {
     const database = await this.#database();
     const transaction = database.transaction(MESSAGE_STORE, "readonly");
     const done = transactionDone(transaction);
     const index = transaction.objectStore(MESSAGE_STORE).index(PEER_TIME_INDEX);
     const range = IDBKeyRange.bound([peerNumber, 0], [peerNumber, Number.MAX_SAFE_INTEGER]);
+    // Full-history reconciliation needs every row in chronological index order.
+    // A single IndexedDB read avoids yielding to the browser once per message.
+    if (limit === Number.MAX_SAFE_INTEGER) {
+      const [rows] = await Promise.all([requestResult<LinkMessage[]>(index.getAll(range)), done]);
+      return rows;
+    }
     const messages: LinkMessage[] = [];
 
     const cursor = iterateCursor(index.openCursor(range, "prev"), (cursor) => {
@@ -184,19 +206,8 @@ export class IndexedDbChatRepository implements ChatRepository {
     const done = transactionDone(transaction);
     const index = transaction.objectStore(MESSAGE_STORE).index(PEER_TIME_INDEX);
     const range = IDBKeyRange.bound([peerNumber, 0], [peerNumber, Number.MAX_SAFE_INTEGER]);
-    let visited = 0;
-    let removed = 0;
-
-    const cursor = iterateCursor(index.openCursor(range, "prev"), (cursor) => {
-      visited += 1;
-      if (visited > keepNewest) {
-        cursor.delete();
-        removed += 1;
-      }
-      return true;
-    });
-    await Promise.all([cursor, done]);
-    return removed;
+    const [retention] = await Promise.all([trimOldest(index, range, keepNewest), done]);
+    return retention.removed;
   }
 
   async clearAll(): Promise<void> {
@@ -272,6 +283,24 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
     transaction.onabort = () => reject(transaction.error ?? new Error("KikiLink transaction aborted"));
     transaction.onerror = () => reject(transaction.error ?? new Error("KikiLink transaction failed"));
   });
+}
+
+/** Queue both operations in the same transaction, including any preceding message write.
+ * IndexedDB resolves count first. The cursor only visits expired rows and the oldest survivor. */
+async function trimOldest(index: IDBIndex, range: IDBKeyRange, keepNewest: number): Promise<ChatCaptureResult> {
+  const count = index.count(range);
+  let removed = 0;
+  let oldestRetainedAt: number | undefined;
+  await iterateCursor(index.openCursor(range, "next"), cursor => {
+    if (count.result - removed > keepNewest) {
+      cursor.delete();
+      removed++;
+      return true;
+    }
+    oldestRetainedAt = (cursor.value as LinkMessage).sentAt;
+    return false;
+  });
+  return { removed, oldestRetainedAt };
 }
 
 function iterateCursor(

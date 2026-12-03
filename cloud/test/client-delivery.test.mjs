@@ -89,6 +89,8 @@ test("Two real clients recover Direct delivery/read and offline Feed counts afte
   const { CloudClient, CommunityService, CloudDirect, ChatService, MemoryChatRepository, MemoryKeyValueStorage, SettingsStore, directReceiptState } = await import(pathToFileURL(bundle));
   let api = f, endpoint = await f.app.listen({ port: 0, host: "127.0.0.1" });
   const devices = new Map(), states = new Map(), repositories = new Map(), requests = [], live = new Set();
+  let dropNextMessageReply;
+  const replayIds = [];
   const until = async (check, label) => { for (let i = 0; i < 150; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 15)); } assert.fail(label); };
   const open = async member => {
     const peer = member === 101 ? 202 : 101;
@@ -102,7 +104,21 @@ test("Two real clients recover Direct delivery/read and offline Feed counts afte
         const url = new URL(String(input)); requests.push({ member, method: init.method ?? "GET", path: url.pathname });
         if (url.pathname === "/v1/auth/exchange") await proof;
         const headers = new Headers(init.headers); headers.set("origin", f.origin);
-        return fetch(`${endpoint}${url.pathname}${url.search}`, { ...init, headers });
+        const response = await fetch(`${endpoint}${url.pathname}${url.search}`, { ...init, headers });
+        if (url.pathname === "/v1/direct/202/messages") {
+          const body = JSON.parse(init.body);
+          if (body.text === "Confirm after a lost response") {
+            replayIds.push(body.clientMessageId);
+            if (dropNextMessageReply) {
+              const closeSender = dropNextMessageReply;
+              dropNextMessageReply = undefined;
+              await response.arrayBuffer();
+              closeSender();
+              throw new TypeError("Connection lost after Cloud committed");
+            }
+          }
+        }
+        return response;
       } });
     await client.connect();
     const adapter = { ownFriends: () => [peer], subscribeFriends: () => () => {}, getOwnMemberNumber: () => member, getMemberName: number => `Fixture ${number}`, setNativeFriend: () => {} };
@@ -151,4 +167,21 @@ test("Two real clients recover Direct delivery/read and offline Feed counts afte
   assert.equal(reopened.get("SELECT count(*) AS n FROM direct_messages").n, 1);
   assert.equal(requests.filter(r => r.path === "/v1/direct/202/messages").length, 1);
   assert.ok(requests.filter(r => r.path === "/v1/events").length <= 4, "Each client lifetime owns one SSE connection");
+
+  returningBob.close();
+  const lostReply = new Promise(resolve => {
+    dropNextMessageReply = () => { returningAlice.close(); resolve(); };
+  });
+  const unconfirmed = await returningAlice.direct.send(202, "Fixture 202", "Confirm after a lost response");
+  await lostReply;
+  assert.deepEqual(replayIds, [unconfirmed.clientMessageId]);
+  assert.equal(reopened.get("SELECT count(*) AS n FROM direct_messages").n, 2);
+  const reopenedAlice = await open(101);
+  await reopenedAlice.direct.sync();
+  await until(async () => (await reopenedAlice.chat.getMessages(202)).some(row => row.id === unconfirmed.id && row.delivery === "sent"), "The retry did not recover the original receipt");
+  assert.deepEqual(replayIds, [unconfirmed.clientMessageId, unconfirmed.clientMessageId]);
+  const reopenedBob = await open(202);
+  await reopenedBob.direct.sync();
+  assert.equal((await reopenedBob.chat.getMessages(101)).filter(row => row.content === "Confirm after a lost response").length, 1);
+  assert.equal(reopened.get("SELECT count(*) AS n FROM direct_messages").n, 2);
 });

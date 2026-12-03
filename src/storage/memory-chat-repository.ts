@@ -39,6 +39,17 @@ export class MemoryChatRepository implements ChatRepository {
     this.#messages.set(message.id, structuredClone(message));
   }
 
+  async replaceMessageIfPresent(message: LinkMessage): Promise<boolean> {
+    if (this.#messages.get(message.id)?.peerNumber !== message.peerNumber) return false;
+    this.#messages.set(message.id, structuredClone(message));
+    return true;
+  }
+
+  async getMessage(peerNumber: number, id: string): Promise<LinkMessage | undefined> {
+    const message = this.#messages.get(id);
+    return message?.peerNumber === peerNumber ? structuredClone(message) : undefined;
+  }
+
   async getMessages(peerNumber: number, limit = 200): Promise<LinkMessage[]> {
     return [...this.#messages.values()]
       .filter((message) => message.peerNumber === peerNumber)

@@ -33,6 +33,7 @@ export class GalleryBrowser {
   readonly #rows = new Map<string, { signature: string; node: HTMLElement }>();
   #items: GalleryItem[] = [];
   #loaded = false;
+  #deviceReadFailed = false;
   #admin = false;
   #target: GalleryItem | undefined;
   #busy = false;
@@ -99,9 +100,10 @@ export class GalleryBrowser {
     this.status.hidden = false;
     this.status.textContent = this.#loaded ? "Refreshing images…" : "Loading images…";
   }
-  setItems(items: GalleryItem[], admin: boolean, warning?: string): void {
+  setItems(items: GalleryItem[], admin: boolean, deviceReadWarning?: string): void {
     this.#items = items; this.#loaded = true; this.#admin = admin; this.grid.setAttribute("aria-busy", "false");
-    this.#status(warning); this.#render(); this.options.changed();
+    this.#deviceReadFailed = Boolean(deviceReadWarning);
+    this.#status(deviceReadWarning); this.#render(); this.options.changed();
   }
   failed(message: string): void { this.grid.setAttribute("aria-busy", "false"); this.#status(message); }
   #status(message?: string): void {
@@ -117,16 +119,29 @@ export class GalleryBrowser {
     if (!this.dialog.open) { this.#returnFocus = focusedElement(this.dialog); this.dialog.showModal(); fitPanelDialog(this.dialog); }
     this.dialog.querySelector<HTMLButtonElement>("footer button")?.focus();
   }
-  clear(): void { if (this.dialog.open) this.dialog.close(); this.#items = []; this.#loaded = false; this.#rows.clear(); this.grid.replaceChildren(); this.#status(); this.options.changed(); }
+  clear(): void {
+    if (this.dialog.open) this.dialog.close();
+    this.#items = [];
+    this.#loaded = false;
+    this.#deviceReadFailed = false;
+    this.#rows.clear();
+    this.grid.replaceChildren();
+    this.count.textContent = "";
+    this.#status();
+    this.options.changed();
+  }
   destroy(): void { this.#destroyed = true; this.#returnFocus = undefined; if (this.dialog.open) this.dialog.close(); this.dialog.remove(); this.#rows.clear(); this.#items = []; }
 
   #render(): void {
+    if (!this.#loaded) return;
     const visible = this.visibleItems, live = new Set(visible.map(galleryKey));
-    const count = `${visible.length} of ${this.#items.length} images`;
+    const incomplete = this.#deviceReadFailed && ["all", "saved", "device"].includes(this.#source.value);
+    const count = this.#deviceReadFailed ? "" : `${visible.length} of ${this.#items.length} images`;
     if (this.count.textContent !== count) this.count.textContent = count;
     const empty = this.grid.querySelector<HTMLElement>(".kl-gallery-empty");
-    const emptyState = this.#items.length ? "filtered" : "empty";
-    if (empty && !visible.length && empty.dataset.state === emptyState) return;
+    const filtered = this.#items.length > 0 || this.#deviceReadFailed;
+    const emptyState = filtered ? "filtered" : "empty";
+    if (empty && !visible.length && !incomplete && empty.dataset.state === emptyState) return;
     empty?.remove();
     for (const [id, row] of this.#rows) if (!live.has(id)) { row.node.remove(); this.#rows.delete(id); }
     for (const [index, item] of visible.entries()) {
@@ -147,12 +162,12 @@ export class GalleryBrowser {
       }
       if (this.grid.children[index] !== row.node) this.grid.insertBefore(row.node, this.grid.children[index] ?? null);
     }
-    if (visible.length) return;
+    if (visible.length || incomplete) return;
     const placeholder = element("div", { className: "kl-gallery-empty" },
       kikiIcon("image"),
-      element("strong", { text: this.#items.length ? "No matching images" : "Your Gallery is empty" }),
-      element("button", { className: "kl-text-button", type: "button", text: this.#items.length ? "Clear filters" : "Add the first image", onClick: () => {
-        if (!this.#items.length) { this.options.add(); return; }
+      element("strong", { text: filtered ? "No matching images" : "Your Gallery is empty" }),
+      element("button", { className: "kl-text-button", type: "button", text: filtered ? "Clear filters" : "Add the first image", onClick: () => {
+        if (!filtered) { this.options.add(); return; }
         this.#query.value = ""; this.#source.value = "all"; this.#query.dispatchEvent(new Event("input")); this.#query.focus();
       } }));
     placeholder.dataset.state = emptyState;

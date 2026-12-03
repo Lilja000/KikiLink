@@ -461,12 +461,12 @@ export class CommunityService {
     for (const row of result.items) this.relationships.set(row.memberNumber, this.#friendRow(row,source));
     this.#changed();
   }
-  get(member: number): Promise<Relationship | undefined> {
+  get(member: number, options?: { independent: boolean }): Promise<Relationship | undefined> {
     if (!this.supported || member === this.client.memberNumber) return Promise.resolve(undefined);
-    const old = this.#getting.get(member); if (old) return old;
+    const old = this.#getting.get(member); if (old && !options?.independent) return old;
     const epoch = this.#epoch,source={...this.friendSource},version=this.#relationshipWriteVersion;
     const task = this.#friendRead<Relationship>("GET", `/v1/relationships/${member}`,undefined,source).then(value => {
-      if (this.#destroyed || epoch !== this.#epoch) return undefined;
+      if (this.#destroyed || epoch !== this.#epoch || this.#getting.get(member) !== task) return undefined;
       if(version!==this.#relationshipWriteVersion||JSON.stringify(source)!==JSON.stringify(this.friendSource))return undefined;
       const row=this.#friendRow(value,source);this.relationships.set(member,row);this.#changed();return row;
     }).finally(() => { if (this.#getting.get(member) === task) this.#getting.delete(member); });
