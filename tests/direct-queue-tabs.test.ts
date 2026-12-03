@@ -86,6 +86,66 @@ describe("Direct queue shared by tabs for the same member", () => {
     expect((await reopened.chat.getMessages(otherPeer))[0]?.delivery).toBe("sent");
   });
 
+  it.each([undefined, "b".repeat(32)])("does not submit again after a confirmed row is saved and its tab closes (generation %s)", async generation => {
+    const d = device(), sending = d.tab(), closed = deferred<void>();
+    if (generation) sending.community.directRecovery = { generation, restored: false };
+    const posts: string[] = [];
+    const server = async (method: string, path: string, body?: unknown) => {
+      if (method === "POST" && path.endsWith("/messages")) {
+        posts.push((body as ReceiptInput).clientMessageId);
+        return accepted(body);
+      }
+      return page(path);
+    };
+    sending.request.mockImplementation(server);
+    const save = sending.chat.updateDelivery.bind(sending.chat);
+    vi.spyOn(sending.chat, "updateDelivery").mockImplementation(async (...args) => {
+      const row = await save(...args);
+      if (row?.delivery === "sent") {
+        sending.direct.destroy();
+        closed.resolve();
+      }
+      return row;
+    });
+    const row = await sending.direct.send(peer, "Peer", "Confirmed before reload");
+    await closed.promise;
+    const reopened = d.tab();
+    if (generation) reopened.community.directRecovery = { generation, restored: false };
+    reopened.request.mockImplementation(server);
+    await reopened.direct.sync();
+    expect((await reopened.chat.getMessages(peer))[0]?.delivery).toBe("sent");
+    expect(posts).toEqual([row.clientMessageId]);
+  });
+
+  it.each(["previous generation", "missing sequence"] as const)("retries a queued send when the stored confirmation has a %s", async reason => {
+    const d = device(), sending = d.tab(false), generation = "b".repeat(32);
+    sending.community.directRecovery = { generation, restored: false };
+    const row = await sending.direct.send(peer, "Peer", "Still needs confirmation");
+    await sending.chat.updateDelivery(peer, row.id, {
+      delivery: "sent", cloudId: crypto.randomUUID(),
+      cloudGeneration: reason === "previous generation" ? "a".repeat(32) : generation,
+      ...(reason === "missing sequence" ? {} : { cloudSequence: 4 }),
+    });
+    sending.direct.destroy();
+
+    const reopened = d.tab();
+    reopened.community.directRecovery = { generation, restored: false };
+    const inputIds: string[] = [];
+    let newServerId: string | undefined;
+    reopened.request.mockImplementation(async (method, path, body) => {
+      if (method === "POST" && path.endsWith("/messages")) {
+        inputIds.push((body as ReceiptInput).clientMessageId);
+        const result = accepted(body);
+        newServerId = result.id;
+        return result;
+      }
+      return page(path);
+    });
+    await reopened.direct.sync();
+    expect(inputIds).toEqual([row.clientMessageId]);
+    expect(d.saved().outgoing[0]?.serverId).toBe(newServerId);
+  });
+
   it.each(["accepted", "network failure"] as const)("keeps a cancelled retry out of the queue after a stale %s", async outcome => {
     const d = device(), sending = d.tab(), cancelling = d.tab(false);
     const response = deferred<unknown>(), posted = deferred<unknown>();

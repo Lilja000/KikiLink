@@ -637,8 +637,22 @@ export class CloudDirect {
         // Live sends already committed their row. A recovered queue may still need it.
         if (!captured) {
           if (this.#restricted(queued.peer)) throw new CloudError("direct_recipient_unavailable", 403);
-          await this.#captureOutgoing(queued);
+          const { message } = await this.#captureOutgoing(queued);
           if (!current() || !this.#readyToTransmit(queued)) return;
+          // A reload can interrupt the send or history import after the confirmed
+          // chat row is saved but before its acknowledgement reaches the queue.
+          const { cloudId, cloudSequence, delivery } = message;
+          if (message.direction === "outgoing" && message.peerNumber === queued.peer &&
+              message.clientMessageId === queued.clientMessageId && message.sentAt === queued.createdAt &&
+              message.cloudGeneration === generation && cloudId && validMediaIds([cloudId]) &&
+              cloudSequence !== undefined && Number.isSafeInteger(cloudSequence) && cloudSequence > 0 &&
+              (delivery === "sent" || delivery === "delivered" || delivery === "read")) {
+            return this.#commit(() => {
+              if (!current() || !this.#readyToTransmit(queued)) return;
+              if (delivery === "sent") queued.serverId = cloudId;
+              else this.#remove(queued);
+            });
+          }
         }
         // A different tab may have cancelled this entry or held it during recovery.
         // Persist the attempt of a replay before it can race the creator's capture rollback.
@@ -676,6 +690,10 @@ export class CloudDirect {
           queued.serverId = result.id; queued.failed = failed;
           if (result.state === "delivered" || failed) this.#remove(queued);
           return true;
+        }).catch(error => {
+          // The confirmed chat row can reconcile this queue write on the next sync.
+          this.#scheduleRetry(error);
+          return false;
         });
         if (!confirmed) return;
       } catch (error) {
