@@ -19,7 +19,7 @@ import { isReconnectNotice } from "./reconnect-notice";
 import { legacySelfBeepEchoes } from "./self-beep-echo";
 import { copyRoomMap } from "../core/room-map";
 import { roomOptions } from "./room-options";
-import { NATIVE_FRIEND_FRESH_MS } from "./friend-state";
+import { NATIVE_FRIEND_FRESH_MS, nativeFriendSnapshotIsFresh } from "./friend-state";
 import { isKikiLinkInputEvent } from "./keyboard";
 
 const READY_POLL_MS = 400;
@@ -176,6 +176,7 @@ export class BCAdapter {
   #ready = false;
   #nativeBeepSubmission: { event: BeepEvent; handedOff: boolean } | undefined;
   #hasOnlineFriendSnapshot = false;
+  #onlineFriendsComplete = false;
   #onlineFriendsUpdatedAt = 0;
   #onlineFriendSignature: string | undefined;
   #lastOnlineFriendsRequestAt: number | undefined;
@@ -280,6 +281,7 @@ export class BCAdapter {
     this.#seenIncomingPayloads = new WeakSet<object>();
     this.#seenRoomProtocolPayloads = new WeakSet<object>();
     this.#hasOnlineFriendSnapshot = false;
+    this.#onlineFriendsComplete = false;
     this.#onlineFriendsUpdatedAt = 0;
     this.#onlineFriendSignature = undefined;
     this.#lastOnlineFriendsRequestAt = undefined;
@@ -503,6 +505,18 @@ export class BCAdapter {
     }
     if (!this.canSendBeep()) {
       throw new Error("Bondage Club is reconnecting. Your message has not been sent.");
+    }
+    if (target !== this.getOwnMemberNumber()) {
+      const fresh = nativeFriendSnapshotIsFresh(this);
+      const onlineFriend = fresh && this.#onlineFriends.has(target);
+      if (!onlineFriend && typeof Player === "object" && Array.isArray(Player?.FriendList) && !Player.FriendList.includes(target)) {
+        throw new Error("A Bondage Club Beep requires a BC friend. Your draft is kept.");
+      }
+      if (fresh && this.#onlineFriendsComplete && !onlineFriend && !this.isMemberInCurrentRoom(target) &&
+          !this.getRecentBeeps().some(event => event.direction === "incoming" && event.peerNumber === target && event.sentAt >= this.#onlineFriendsUpdatedAt)) {
+        this.refreshOnlineFriends();
+        throw new Error("This player is unavailable for a Bondage Club Beep. Your draft is kept.");
+      }
     }
 
     const event = this.#normalizeOutgoing(target, message, { includeRoom });
@@ -2091,6 +2105,7 @@ export class BCAdapter {
       this.#onlineFriends.clear();
       for (const friend of friends) this.#onlineFriends.set(friend.memberNumber, friend);
       this.#hasOnlineFriendSnapshot = true;
+      this.#onlineFriendsComplete = friends.length === result.length;
       this.#onlineFriendsUpdatedAt = Date.now();
       if (signature === this.#onlineFriendSignature && !wasStale) return;
       this.#onlineFriendSignature = signature;

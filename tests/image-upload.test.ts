@@ -2,11 +2,9 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CloudinaryImageUploader,
   detectLocalImageType,
   LitterboxImageUploader,
   MAX_PROFILE_BANNER_BYTES,
-  normalizeCloudinaryUploadConfig,
   normalizeLitterboxUploadConfig,
   prepareProfileAvatar,
   prepareProfileBanner,
@@ -163,18 +161,6 @@ describe("local image uploads", () => {
     );
     expect(harness.toBlob).toHaveBeenCalledTimes(5);
     expect(harness.close).toHaveBeenCalledOnce();
-  });
-
-  it("accepts only compact Cloudinary public identifiers", () => {
-    expect(
-      normalizeCloudinaryUploadConfig({
-        cloudName: "  sakura-cloud ",
-        uploadPreset: " kikilink_unsigned ",
-      }),
-    ).toEqual({ cloudName: "sakura-cloud", uploadPreset: "kikilink_unsigned" });
-    expect(
-      normalizeCloudinaryUploadConfig({ cloudName: "https://evil.example", uploadPreset: "x" }),
-    ).toBeNull();
   });
 
   it("accepts only supported temporary Litterbox lifetimes", () => {
@@ -575,69 +561,6 @@ describe("local image uploads", () => {
       postMessage.mockRestore();
       uninstallHost();
     }
-  });
-
-  it("uploads only the prepared generic WebP and validates the returned direct URL", async () => {
-    const request = vi.fn<typeof fetch>(async () =>
-      new Response(
-        JSON.stringify({
-          secure_url:
-            "https://res.cloudinary.com/sakura-cloud/image/upload/v123/kikilink/abc.webp",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
-    const uploader = new CloudinaryImageUploader(request as typeof fetch);
-    const image: PreparedLocalImage = {
-      blob: new Blob([bytes(1, 2, 3)], { type: "image/webp" }),
-      width: 640,
-      height: 480,
-      sourceBytes: 1234,
-    };
-
-    await expect(
-      uploader.upload(image, {
-        cloudName: "sakura-cloud",
-        uploadPreset: "kikilink_unsigned",
-      }),
-    ).resolves.toBe(
-      "https://res.cloudinary.com/sakura-cloud/image/upload/v123/kikilink/abc.webp",
-    );
-
-    expect(request).toHaveBeenCalledOnce();
-    const [endpoint, options] = request.mock.calls[0] ?? [];
-    expect(endpoint).toBe("https://api.cloudinary.com/v1_1/sakura-cloud/image/upload");
-    expect(options).toMatchObject({
-      method: "POST",
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-    });
-    const form = options?.body as FormData;
-    expect(form.get("upload_preset")).toBe("kikilink_unsigned");
-    const uploaded = form.get("file");
-    expect(uploaded).toBeInstanceOf(File);
-    expect((uploaded as File).name).toBe("kikilink-image.webp");
-  });
-
-  it("rejects a successful provider response that points outside the configured cloud", async () => {
-    const request = vi.fn<typeof fetch>(async () =>
-      new Response(JSON.stringify({ secure_url: "https://evil.example/tracker.webp" }), {
-        status: 200,
-      }),
-    );
-    const uploader = new CloudinaryImageUploader(request as typeof fetch);
-
-    await expect(
-      uploader.upload(
-        {
-          blob: new Blob([bytes(1)], { type: "image/webp" }),
-          width: 1,
-          height: 1,
-          sourceBytes: 1,
-        },
-        { cloudName: "sakura-cloud", uploadPreset: "kikilink_unsigned" },
-      ),
-    ).rejects.toThrow("unexpected link");
   });
 });
 

@@ -131,7 +131,7 @@ const fetchImpl=async (url,init={})=>{const u=new URL(String(url)),p=u.pathname,
   return json(preferences);
  }
  if(p.startsWith('/v1/compatibility/'))return json({status:'available',count:8,score:88});
- if(p.startsWith('/v1/direct/')){if(m==='POST'&&p.endsWith('/messages'))return json({id:crypto.randomUUID(),sequence:10,state:'sent'});return json({items:[],cursor:0,nextCursor:null});}
+ if(p.startsWith('/v1/direct/')){if(m==='POST'&&p.endsWith('/messages'))return json({id:crypto.randomUUID(),clientMessageId:body.clientMessageId,sequence:10,sender:ownMember,recipient:Number(p.split('/')[3]),createdAt:body.createdAt,state:'sent'});return json({items:[],cursor:0,nextCursor:null});}
  if(p.startsWith('/v1/usernames/resolve/')){const username=p.split('/').at(-1),candidate=[...profiles.values()].find(x=>x.username===username&&x.visible);return candidate?json({memberNumber:candidate.memberNumber,username}):Response.json({error:'not_found'},{status:404});}
  if(p.startsWith('/v1/profiles/')){const n=p.endsWith('/me')?ownMember:Number(p.split('/').at(-1));if(n===126578)return Response.json({error:'profile_not_found'},{status:404});if(m==='PUT'){
   const old=profiles.get(n);

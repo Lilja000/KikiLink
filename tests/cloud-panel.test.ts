@@ -106,6 +106,49 @@ async function connect(panel: CloudPanel) {
     expect(panel.element.querySelector('textarea[aria-label="Share a post"]')).not.toBeNull(),
   );
 }
+it("starts fetching an open group on its first live message hint and coalesces subsequent hints", async () => {
+  const { panel, fetchImpl } = await setup();
+  const original = fetchImpl.getMockImplementation()!;
+  const group = { id: "g", conversationId: "c", title: "Garden", owner: 101, revision: 1,
+    membershipVersion: 1, keyVersion: 1, createdAt: 1, legacyId: null,
+    members: [{ memberNumber: 101, role: "owner", status: "active" }],
+    readCursor: 0, lastIncomingSequence: 0, lastMessage: null, unreadMessages: 0 };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let forwardReads = 0;
+  fetchImpl.mockImplementation(async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname === "/v1/events") {
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller;
+        init?.signal?.addEventListener("abort", () => controller.close(), { once: true });
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
+    if (pathname === "/v1/groups") return Response.json({ items: [group] });
+    if (pathname === "/v1/groups/g") return Response.json(group);
+    if (pathname === "/v1/conversations/c/messages") {
+      if (searchParams.get("direction") === "forward") forwardReads++;
+      return Response.json({ items: [], nextCursor: null });
+    }
+    return original(url, init);
+  });
+  await connect(panel);
+  panel.setVisible(true, "groups"); await panel.openGroup("g");
+  expect(panel.element.querySelector("textarea.kl-group-input")).not.toBeNull();
+  const before = forwardReads;
+  vi.useFakeTimers();
+  const emit = (kind: string) => stream.enqueue(new TextEncoder().encode(`event: ${kind}\ndata: {}\n\n`));
+  try {
+    emit("read"); emit("groups");
+    await vi.advanceTimersByTimeAsync(2);
+    expect(forwardReads).toBe(before + 1);
+    for (let i = 0; i < 8; i++) emit("groups");
+    await vi.advanceTimersByTimeAsync(450);
+    expect(forwardReads).toBe(before + 1);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(forwardReads).toBe(before + 2);
+  } finally { vi.useRealTimers(); }
+});
+
 it('keeps an open group draft across recovery and waits for Read current group before reading the new history',async()=>{
  const f=await setup(),original=f.fetchImpl.getMockImplementation()!;let generation='a'.repeat(32),latest=9,read=2;
  const message=(sequence:number)=>({id:'m'+sequence,conversationId:'c',sequence,sender:202,text:'Message '+sequence,clientId:'id'+sequence,schemaVersion:1,encryption:'server-aes-256-gcm',membershipVersion:1,keyVersion:1,createdAt:1,deletedAt:null});

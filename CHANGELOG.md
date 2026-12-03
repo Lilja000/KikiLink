@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.12
+
+- Direct keeps recent messages from quieter conversations when account history is compacted. An open conversation updates as native Beeps arrive during sign-in. Older backups that only hold a preview show it separately from the message history.
+- Mutual Matches can start a two-way Cloud conversation without a friend request. Online BC friends without KikiLink can exchange regular Beeps through Direct. Replies from the Club show their quoted text, and a failed send keeps the draft.
+- Direct messages can leave the queue as soon as a connection is available during profile loading. Pending messages survive reloads and simultaneous sends from two updated tabs. A retry after a lost reply keeps the original message ID.
+- Incoming Direct messages appear while other sends or history requests are still running. Delivery and read receipts keep their order when replies arrive late.
+- An open group chat picks up new messages sooner. Sending finishes when Cloud confirms the message, and the history refresh preserves your reading position.
+- Text posts and polls need one fewer Cloud request. An interrupted attachment draft can be resumed, and retrying a confirmed post opens the existing post.
+- Direct, Groups, Feed, Inbox and Rooms keep your place during background updates. Loading earlier messages keeps the current message in view.
+- Fixed issues with group message updates, alerts, profile previews, Finder and music playback controls. News now includes a look back at KikiLink 2.0.0 through 2.0.10.
+
 ## 2.0.11
 
 - The profile menu sits to the left of search. Unread counts are centered inside their notification badges.

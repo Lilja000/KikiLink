@@ -1,3 +1,5 @@
+import { formatInlineReplyPrefix } from "../modules/link-chat/message-reply";
+
 const MAX_BEEP_MESSAGE_LENGTH = 1_000;
 const MESSAGE_METADATA_MARKER = "\uf124";
 const MAX_METADATA_LENGTH = 128;
@@ -14,9 +16,10 @@ const LIKO_MAT_TRAILER_PATTERNS = [
 ].map((source) => new RegExp(`${source}[ \\t\\r\\n]*$`, "u"));
 
 interface MessageMetadata {
-  messageType: "Message" | "Emote" | "Action";
+  messageType: "Message" | "Emote" | "Action" | "Reply";
   messageColor?: string;
   messageId?: string;
+  replyTo?: { id: string; senderName: string; snippet: string };
 }
 
 /**
@@ -34,6 +37,7 @@ export function parseBeepMessageContent(value: unknown): { content: string; mess
 
   let content = value;
   let messageId: string | undefined;
+  let replyTo: MessageMetadata["replyTo"];
   for (let index = 0; index < MAX_TRANSPORT_ENVELOPES; index += 1) {
     const withoutLikoMat = stripLikoMatTrailer(content);
     if (withoutLikoMat !== content) {
@@ -44,10 +48,12 @@ export function parseBeepMessageContent(value: unknown): { content: string; mess
     if (metadata) {
       content = content.slice(0, metadata.start).trimEnd();
       messageId ??= metadata.value.messageId;
+      replyTo ??= metadata.value.replyTo;
       continue;
     }
     break;
   }
+  if (replyTo) content = formatInlineReplyPrefix(replyTo.senderName, replyTo.snippet) + content;
   return { content: content.replace(BIDI_CONTROLS, "").slice(0, MAX_BEEP_MESSAGE_LENGTH), ...(messageId ? { messageId } : {}) };
 }
 
@@ -64,10 +70,11 @@ function trailingMessageMetadata(value: string): { start: number; value: Message
   if (markerIndex < 0) return;
 
   const encodedMetadata = value.slice(markerIndex + MESSAGE_METADATA_MARKER.length).trim();
-  if (!encodedMetadata || encodedMetadata.length > MAX_METADATA_LENGTH) return;
+  if (!encodedMetadata || encodedMetadata.length > MAX_BEEP_MESSAGE_LENGTH) return;
   try {
     const metadata: unknown = JSON.parse(encodedMetadata);
-    if (isMessageMetadata(metadata)) return { start: markerIndex, value: metadata };
+    if (isMessageMetadata(metadata) && (encodedMetadata.length <= MAX_METADATA_LENGTH || metadata.messageType === "Reply"))
+      return { start: markerIndex, value: metadata };
   } catch {
     return;
   }
@@ -80,12 +87,20 @@ function isMessageMetadata(value: unknown): value is MessageMetadata {
   const keys = Object.keys(metadata);
   const hasColor = keys.includes("messageColor");
   const hasId = keys.includes("messageId");
+  const reply = metadata.messageType === "Reply";
+  if (reply) {
+    const target = metadata.replyTo as Record<string, unknown> | null;
+    if (!hasId || !target || typeof target !== "object" || Object.keys(target).length !== 3 ||
+        typeof target.id !== "string" || !/^[a-zA-Z0-9]{1,32}$/u.test(target.id) ||
+        typeof target.senderName !== "string" || !target.senderName.trim() || target.senderName.length > 80 ||
+        typeof target.snippet !== "string" || target.snippet.length > 120) return false;
+  }
   return (
-    keys.length === 1 + Number(hasColor) + Number(hasId) &&
+    keys.length === 1 + Number(hasColor) + Number(hasId) + Number(reply) &&
     keys.includes("messageType") &&
     (metadata.messageType === "Message" ||
       metadata.messageType === "Emote" ||
-      metadata.messageType === "Action") &&
+      metadata.messageType === "Action" || reply) &&
     (!hasColor ||
       (typeof metadata.messageColor === "string" &&
         /^#[0-9a-f]{6}$/iu.test(metadata.messageColor))) &&

@@ -66,6 +66,22 @@ interface CloudOptions {
   verificationDelays?: readonly number[];
   proofPreparationDelays?: readonly number[];
 }
+type RequestClass = "normal" | "display" | "incoming" | "send";
+const conversationSendPath = /^\/v1\/(?:direct\/\d+|conversations\/[\w-]+|communities\/[\w-]+\/channels\/[\w-]+)\/messages$/u;
+const feedCreatePath = /^\/v1\/feed(?:\/\d+\/comments)?$/u;
+interface WaitingRequest {
+  grant: () => void;
+  remainingOvertakes: number;
+}
+function requestClass(method: string, path: string): RequestClass {
+  const route = path.split("?", 1)[0]!;
+  if (method === "GET") {
+    if (route === "/v1/direct/inbox" || route === "/v1/direct/receipts") return "incoming";
+    if (/^\/v1\/(?:profiles\/\d+|media\/[\w-]+)$/u.test(route)) return "display";
+  }
+  if (method === "POST" && (conversationSendPath.test(route) || feedCreatePath.test(route))) return "send";
+  return "normal";
+}
 type CloudConnectionState =
   "idle" | "connecting" | "verifying" | "connected" | "unavailable";
 
@@ -97,7 +113,7 @@ export class CloudClient {
   #profileVersion = 0;
   #listeners = new Set<(kind: string, cause?: string) => void>();
   #activeRequests = 0;
-  #requestWaiters: Array<() => void> = [];
+  #requestWaiters: WaitingRequest[] = [];
   #epoch = 0;
   #deviceKey: DeviceKey | undefined;
   readonly #deviceStore: CloudDeviceStore | undefined;
@@ -574,7 +590,7 @@ export class CloudClient {
     if (epoch !== this.#epoch) throw new CloudError("session_changed");
     let value: T;
     if (response.status !== 204) {
-      const bytes = await this.#boundedBody(response, 512 * 1024);
+      const bytes = await this.#boundedBody(response, 512 * 1024, signal);
       this.#checkEpoch(epoch);
       try { value = JSON.parse(new TextDecoder().decode(bytes)) as T; }
       catch { throw new CloudError("invalid_response"); }
@@ -712,7 +728,7 @@ export class CloudClient {
       });
     } finally {
       this.#uploads.delete(controller);
-      if (acquired) { this.#activeRequests--; this.#requestWaiters.shift()?.(); }
+      if (acquired) { this.#activeRequests--; this.#requestWaiters.shift()?.grant(); }
     }
   }
   async #response(
@@ -748,15 +764,14 @@ export class CloudClient {
     const headers: Record<string, string> = {};
     if (body !== undefined)
       headers["Content-Type"] = raw ? body.type : "application/json";
-    const signal = AbortSignal.any([
-      this.#lifetime.signal,
-      AbortSignal.timeout(raw ? 20000 : 8000),
-      ...(callerSignal ? [callerSignal] : []),
-    ]);
-    const waiting = this.#acquireRequest(callerSignal ? signal : this.#lifetime.signal);
+    const lifetime = this.#lifetime.signal;
+    const queuedSignal = callerSignal ? AbortSignal.any([lifetime, callerSignal]) : lifetime;
+    const waiting = this.#acquireRequest(queuedSignal, method, path);
     if (waiting) await waiting;
     try {
       this.#checkEpoch(requestEpoch);
+      if (queuedSignal.aborted) throw new CloudError("request_cancelled");
+      const signal = AbortSignal.any([queuedSignal, AbortSignal.timeout(raw ? 20000 : 8000)]);
       if (authenticated && !this.connected) throw new CloudError("authentication_required", 401);
       const requestSession = this.#session;
       if (authenticated && requestSession) headers.Authorization = `Bearer ${requestSession.token}`;
@@ -805,22 +820,34 @@ export class CloudClient {
       throw new CloudError("cloud_temporarily_unavailable", 503);
     } finally {
       this.#activeRequests--;
-      this.#requestWaiters.shift()?.();
+      this.#requestWaiters.shift()?.grant();
     }
   }
-  #acquireRequest(signal = this.#lifetime.signal): Promise<void> | undefined {
+  #acquireRequest(signal: AbortSignal, method = "", path = ""): Promise<void> | undefined {
     if (signal.aborted) throw new CloudError("request_cancelled");
     if (this.#activeRequests < 6) { this.#activeRequests++; return; }
-    if (this.#requestWaiters.length >= 24) throw new CloudError("too_many_requests", 429);
+    // A saturated view still has room for an incoming hint and an outgoing send.
+    const kind = requestClass(method, path);
+    const limit = kind === "send" ? 26 : kind === "incoming" ? 25 : 24;
+    if (this.#requestWaiters.length >= limit) throw new CloudError("too_many_requests", 429);
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer); signal.removeEventListener("abort", abort);
-        const index = this.#requestWaiters.indexOf(grant); if (index >= 0) this.#requestWaiters.splice(index, 1);
+        const index = this.#requestWaiters.indexOf(waiter); if (index >= 0) this.#requestWaiters.splice(index, 1);
       };
       const grant = () => { cleanup(); this.#activeRequests++; resolve(); };
       const abort = () => { cleanup(); reject(new CloudError("request_cancelled")); };
       const timer = setTimeout(() => { cleanup(); reject(new CloudError("too_many_requests", 429)); }, 5000);
-      this.#requestWaiters.push(grant);
+      const waiter = { grant, remainingOvertakes: kind === "display" ? 3 : 0 };
+      let position = this.#requestWaiters.length;
+      // Only pass trailing image/profile reads. Every earlier mutation is a barrier,
+      // and a stream of messages can pass any single display read at most three times.
+      if (kind === "incoming" || kind === "send") {
+        while (position > 0 && this.#requestWaiters[position - 1]!.remainingOvertakes > 0) {
+          this.#requestWaiters[--position]!.remainingOvertakes--;
+        }
+      }
+      this.#requestWaiters.splice(position, 0, waiter);
       signal.addEventListener("abort", abort, { once: true });
     });
   }
@@ -828,7 +855,8 @@ export class CloudClient {
     this.#failures++;
     if (this.#failures >= 2) this.#retryAt = this.#now() + 30000;
   }
-  async #boundedBody(response: Response, max: number): Promise<Uint8Array> {
+  async #boundedBody(response: Response, max: number, callerSignal?: AbortSignal): Promise<Uint8Array> {
+    const epoch = this.#epoch;
     const reader = response.body?.getReader();
     if (!reader) return new Uint8Array();
     const parts: Uint8Array[] = [];
@@ -841,6 +869,12 @@ export class CloudClient {
         if (length > max) throw new CloudError("response_too_large");
         parts.push(p.value);
       }
+    } catch (error) {
+      // Headers can arrive successfully before the connection drops mid-receipt.
+      this.#checkEpoch(epoch);
+      if (callerSignal?.aborted) throw new CloudError("request_cancelled");
+      if (error instanceof CloudError) throw error;
+      throw new CloudError("cloud_temporarily_unavailable", 503);
     } finally {
       await reader.cancel().catch(() => {});
     }

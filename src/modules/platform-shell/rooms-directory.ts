@@ -1,4 +1,5 @@
 import { element as makeElement } from '../../cloud/dom';
+import { reconcileChildren } from '../../utils/dom';
 import { bindClockText } from '../../core/time-format';
 import { CloudClient, CloudError } from '../../cloud/client';
 import { kikiIcon } from '../link-chat/icons';
@@ -25,7 +26,27 @@ interface Options {
   openContext?(): void; closeContext?(): void;
   bindHistoryMenu?(target: HTMLElement, open: () => void): void;
 }
-interface HistoryRow { visit: RoomVisit; title: string; subtitle: string; appearance?: SpaceAppearanceSource; unavailable?: string }
+interface HistoryRow { visit: RoomVisit; title: string; subtitle: string; appearance?: SpaceAppearanceSource; unavailable?: string; pendingHeight?: number }
+type HistorySpace = { name: string; communityName: string | null } & SpaceAppearanceSource;
+
+function historyRows(items: RoomVisit[], origin: string | undefined, spaces: Map<string, HistorySpace>, pending?: Map<string, number>): HistoryRow[] {
+  const rows: HistoryRow[] = [];
+  for (const visit of items) {
+    if (visit.kind === 'lobby') {
+      rows.push({ visit, title: visit.name, subtitle: `${visit.space === 'X' ? 'Mixed' : visit.space === 'M' ? 'Male' : 'Female'} · BC lobby` });
+    } else if (!visit.origin || visit.origin !== origin) {
+      rows.push({ visit, title: 'Saved Space', subtitle: visit.id, unavailable: !visit.origin ? 'Cloud source unknown' : !origin ? 'Connect to Cloud' : 'From another Cloud' });
+    } else {
+      const space = spaces.get(visit.id);
+      if (space) rows.push({ visit, title: space.name, subtitle: space.communityName || 'Independent Space', appearance: space });
+      else {
+        const height = pending?.get(JSON.stringify(visit));
+        if (height !== undefined) rows.push({ visit, title: '', subtitle: '', pendingHeight: height });
+      }
+    }
+  }
+  return rows;
+}
 
 /** One persistent navigation surface; the native and Cloud pages still own their operations. */
 export class RoomsDirectory {
@@ -43,6 +64,8 @@ export class RoomsDirectory {
   readonly #create: HTMLButtonElement;
   readonly #unsubscribe: (() => void) | undefined;
   readonly #cloudOrigin: string | undefined;
+  #loaded = false;
+  #renderedVisits = new Map<string, HTMLElement[]>();
   #visible = false; #mode: RoomsMode = 'lobbies'; #token = 0; #rows: HistoryRow[] = []; #notice = '';
   #release: (() => void) | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
@@ -96,7 +119,8 @@ export class RoomsDirectory {
       const mode = MODES[next]![0]; options.activate(mode); this.#buttons.get(mode)!.focus();
     });
     this.#unsubscribe = options.client?.subscribe(kind => {
-      if (['session', 'ready', 'spaces', 'communities', 'relationships', 'profiles-cleared'].includes(kind)) {
+      if (['session', 'ready', 'spaces', 'communities', 'relationships', 'profiles-cleared', 'privacy'].includes(kind)
+          || kind === 'connection' && !options.client?.connected) {
         this.#menu.close(false);
         this.#create.disabled = !this.#current() || !options.client?.connected;
         // Never retain a previous session's names while access is being rechecked.
@@ -117,9 +141,11 @@ export class RoomsDirectory {
       clearInterval(this.#timer); this.#release?.(); this.#release = undefined;
       if (visible && mode === 'history') {
         this.#release = this.options.client?.retainEvents();
-        this.#timer = setInterval(() => void this.refreshHistory(), 30000);
+        this.#timer = setInterval(() => {
+          if (this.#history.getAttribute('aria-busy') !== 'true' || !this.#current() || !this.options.client?.connected) void this.refreshHistory();
+        }, 30000);
         void this.refreshHistory();
-      } else { this.#token++; this.#closeDialog(false); this.#rows = []; this.#results.classList.remove('kl-room-history-loading'); this.#results.setAttribute('aria-busy','false'); this.#results.replaceChildren(); this.#status.textContent = ''; }
+      } else { this.#token++; this.#closeDialog(false); this.#loaded = false; this.#rows = []; this.#renderedVisits.clear(); this.#results.classList.remove('kl-room-history-loading'); this.#results.setAttribute('aria-busy','false'); this.#results.replaceChildren(); this.#status.textContent = ''; }
     }
   }
   destroy(): void { this.setVisible(false, this.#mode); this.#menu.destroy(); this.#unsubscribe?.(); }
@@ -144,15 +170,22 @@ export class RoomsDirectory {
     const token = ++this.#token, client = this.options.client, member = client?.memberNumber, origin = client?.origin;
     const identity = () => this.#current() && (!client || client.memberNumber === member && client.origin === origin);
     const valid = () => token === this.#token && this.#visible && this.#mode === 'history' && identity();
-    this.#rows = []; this.#notice = ''; this.#renderHistoryLoading(); this.#status.textContent = 'Loading visits…';
-    this.#history.setAttribute('aria-busy', 'true');
-    if (!identity()) { this.#closeDialog(false); this.#status.textContent = ''; this.#results.classList.remove('kl-room-history-loading'); this.#results.setAttribute('aria-busy','false'); this.#results.replaceChildren(); this.#history.setAttribute('aria-busy', 'false'); return; }
+    this.#notice = '';
+    if (!identity()) { this.#closeDialog(false); this.#loaded = false; this.#rows = []; this.#renderedVisits.clear(); this.#status.textContent = ''; this.#results.classList.remove('kl-room-history-loading'); this.#results.setAttribute('aria-busy','false'); this.#results.replaceChildren(); this.#history.setAttribute('aria-busy', 'false'); return; }
     this.options.history.retrySave();
     const items = this.options.history.items;
-    const spaces = new Map<string, { name: string; communityName: string | null } & SpaceAppearanceSource>();
+    const spaces = new Map<string, HistorySpace>();
     const ids = [...new Set(items.flatMap(v => v.kind === 'space' && v.origin === origin && origin ? [v.id] : []))];
     let failed = false;
     if (client?.connected && ids.length) {
+      this.#history.setAttribute('aria-busy', 'true');
+      if (this.#loaded) {
+        this.#rows = historyRows(items, origin, spaces, this.#spaceSlotHeights());
+        this.#renderHistory();
+      } else if (!this.#results.classList.contains('kl-room-history-loading')) {
+        this.#renderHistoryLoading();
+        this.#status.textContent = 'Loading visits…';
+      }
       let read: ReturnType<typeof spaceRead> | undefined;
       let sourceChanged = false;
       try {
@@ -181,41 +214,89 @@ export class RoomsDirectory {
     if (!valid()) return;
     if (ids.length && !client?.connected) this.#notice = 'Connect to Cloud to see your Space visits.';
     else if (failed) this.#notice = 'Some Space visits could not be checked. Refresh to retry.';
-    for (const visit of items) {
-      if (visit.kind === 'lobby') this.#rows.push({ visit, title: visit.name, subtitle: `${visit.space === 'X' ? 'Mixed' : visit.space === 'M' ? 'Male' : 'Female'} · BC lobby` });
-      else if(!visit.origin||visit.origin!==origin){this.#rows.push({visit,title:'Saved Space',subtitle:visit.id,unavailable:!visit.origin?'Cloud source unknown':!origin?'Connect to Cloud':'From another Cloud'});}
-      else { const space = spaces.get(visit.id); if (space) this.#rows.push({ visit, title: space.name, subtitle: space.communityName || 'Independent Space', appearance: space }); }
+    this.#rows = historyRows(items, origin, spaces);
+    this.#loaded = true;
+    if (this.#history.getAttribute('aria-busy') !== 'false') this.#history.setAttribute('aria-busy', 'false');
+    this.#renderHistory();
+  }
+  #spaceSlotHeights(): Map<string, number> {
+    const heights = new Map<string, number>();
+    if (this.#search.value.trim()) return heights;
+    for (const row of this.#rows) {
+      if (row.visit.kind !== 'space' || row.unavailable) continue;
+      const node = this.#renderedVisits.get(JSON.stringify(row))?.[0];
+      if (node) heights.set(JSON.stringify(row.visit), row.pendingHeight ?? node.offsetHeight);
     }
-    this.#history.setAttribute('aria-busy', 'false'); this.#renderHistory();
+    return heights;
+  }
+  #skeleton(height = 0): HTMLElement {
+    const skeleton = element('div', { className: 'kl-room-history-skeleton', ariaHidden: 'true' },
+      element('span', { className: 'kl-room-history-skeleton-icon' }), element('span', { className: 'kl-room-history-skeleton-copy' },
+        element('span', { className: 'kl-room-history-skeleton-line' }), element('span', { className: 'kl-room-history-skeleton-line' })));
+    if (height) {
+      skeleton.style.boxSizing = 'border-box';
+      skeleton.style.minHeight = '0';
+      skeleton.style.height = height + 'px';
+    }
+    return skeleton;
   }
   #renderHistoryLoading(): void {
     this.#results.classList.add('kl-room-history-loading'); this.#results.setAttribute('aria-busy', 'true');
-    this.#results.replaceChildren(...Array.from({ length: 4 }, () => element('div', { className: 'kl-room-history-skeleton', ariaHidden: 'true' },
-      element('span', { className: 'kl-room-history-skeleton-icon' }), element('span', { className: 'kl-room-history-skeleton-copy' },
-        element('span', { className: 'kl-room-history-skeleton-line' }), element('span', { className: 'kl-room-history-skeleton-line' })))));
+    this.#results.replaceChildren(...Array.from({ length: 4 }, () => this.#skeleton()));
   }
   #renderHistory(): void {
-    this.#results.classList.remove('kl-room-history-loading'); this.#results.setAttribute('aria-busy', 'false');
-    if (!this.#current()) { this.#rows = []; this.#results.replaceChildren(); this.#status.textContent = ''; return; }
+    const checking = this.#history.getAttribute('aria-busy') === 'true';
+    if (checking && !this.#loaded) return;
+    if (this.#results.getAttribute('aria-busy') !== String(checking)) this.#results.setAttribute('aria-busy', String(checking));
+    if (this.#results.classList.contains('kl-room-history-loading')) this.#results.classList.remove('kl-room-history-loading');
+    if (!this.#current()) { this.#rows = []; this.#renderedVisits.clear(); this.#results.replaceChildren(); this.#status.textContent = ''; return; }
     const query = this.#search.value.trim().toLocaleLowerCase();
-    const rows = this.#rows.filter(row => `${row.title} ${row.subtitle}`.toLocaleLowerCase().includes(query));
+    const rows = this.#rows.filter(row => row.pendingHeight !== undefined ? !query : `${row.title} ${row.subtitle}`.toLocaleLowerCase().includes(query));
     const notice=[this.options.history.error,this.#notice].filter(Boolean).join(' · ');
-    this.#status.dataset.countOnly=String(!notice);
-    this.#status.replaceChildren(...(notice?[notice+' · ']:[]),element('span',{className:'kl-room-history-count',text:`${rows.length} ${rows.length === 1 ? 'visit' : 'visits'}`}));
-    this.#results.replaceChildren(...rows.map(({ visit, title, subtitle, appearance, unavailable }) => {
-      const time = element('time'); bindClockText(time, visit.at, 'medium-date-time'); time.dateTime = new Date(visit.at).toISOString();
-      const identity = spaceAppearance(appearance), icon = element('span', { className: 'kl-room-history-icon', ariaHidden: 'true' }, kikiIcon(identity.icon === 'sparkles' ? 'activities' : identity.icon));
-      icon.dataset.color = identity.color;
-      return element('article', { className: 'kl-room-history-row' }, icon,
-        element('div', { className: 'kl-room-history-copy' }, element('strong', { text: title, title: subtitle }), element('small', {}, 'Visited ', time, unavailable?` · ${unavailable}`:'')),
-        element('button', { type: 'button', className: 'kl-text-button', text: unavailable?'Unavailable':visit.kind === 'space' ? 'Open' : 'Find room', ariaLabel: `${unavailable?'Unavailable':visit.kind === 'space' ? 'Open' : 'Find'} ${title}`, ...(unavailable?{disabled:true,title:`${unavailable}. Saved Space ID: ${visit.kind==='space'?visit.id:''}`}:{ }), onClick: () => {
-          if (unavailable || !this.#current()) return;
-          if (visit.kind === 'space') this.options.openSpace(visit.id); else this.options.openLobby(visit);
-        } }));
-    }));
-    if (!rows.length) this.#results.append(element('div', { className: 'kl-room-history-empty' }, kikiIcon('door'), element('h2', { text: query ? 'No matching visits' : 'No visits yet' }),
-      element('p', { text: query ? 'Try another name or clear your search.' : 'Rooms you visit will appear here.' }), element('button', { type: 'button', className: 'kl-text-button kl-text-button--primary', text: query ? 'Clear search' : 'Explore rooms', onClick: () => {
-        if (query) { this.#search.value = ''; this.#renderHistory(); this.#search.focus(); } else this.options.activate('spaces');
-      } })));
+    const count = checking ? 'Loading visits…' : `${rows.length} ${rows.length === 1 ? 'visit' : 'visits'}`;
+    if (this.#status.textContent !== (notice ? notice + ' · ' + count : count)) {
+      this.#status.dataset.countOnly = String(!notice);
+      this.#status.replaceChildren(...(notice ? [notice + ' · '] : []), element('span', { className: 'kl-room-history-count', text: count }));
+    }
+    // Equal timestamps and repeated visits can occur in imported device histories.
+    const next = new Map<string, HTMLElement[]>();
+    const retain = (key: string, create: () => HTMLElement) => {
+      const copies = next.get(key) ?? [];
+      const node = this.#renderedVisits.get(key)?.[copies.length] ?? create();
+      copies.push(node);
+      next.set(key, copies);
+      return node;
+    };
+    const nodes = rows.map(row => retain(JSON.stringify(row), () => row.pendingHeight !== undefined ? this.#skeleton(row.pendingHeight) : this.#visitRow(row)));
+    if (!nodes.length && !checking) {
+      const filtered = Boolean(query);
+      nodes.push(retain(filtered ? 'filtered' : 'empty', () => element('div', { className: 'kl-room-history-empty' },
+        kikiIcon('door'), element('h2', { text: filtered ? 'No matching visits' : 'No visits yet' }),
+        element('p', { text: filtered ? 'Try another name or clear your search.' : 'Rooms you visit will appear here.' }),
+        element('button', { type: 'button', className: 'kl-text-button kl-text-button--primary', text: filtered ? 'Clear search' : 'Explore rooms', onClick: () => {
+          if (filtered) { this.#search.value = ''; this.#renderHistory(); this.#search.focus(); }
+          else this.options.activate(this.options.spaces && this.options.client?.connected ? 'spaces' : 'lobbies');
+        } }))));
+    }
+    reconcileChildren(this.#results, nodes);
+    this.#renderedVisits = next;
+  }
+  #visitRow({ visit, title, subtitle, appearance, unavailable }: HistoryRow): HTMLElement {
+    const time = element('time'); bindClockText(time, visit.at, 'medium-date-time'); time.dateTime = new Date(visit.at).toISOString();
+    const identity = spaceAppearance(appearance), icon = element('span', { className: 'kl-room-history-icon', ariaHidden: 'true' }, kikiIcon(identity.icon === 'sparkles' ? 'activities' : identity.icon));
+    icon.dataset.color = identity.color;
+    const action = element('button', { type: 'button', className: 'kl-text-button',
+      text: unavailable ? 'Unavailable' : visit.kind === 'space' ? 'Open' : 'Find room',
+      ariaLabel: `${unavailable ? 'Unavailable' : visit.kind === 'space' ? 'Open' : 'Find'} ${title}`,
+      ...(unavailable && { disabled: true, title: `${unavailable}. Saved Space ID: ${visit.kind === 'space' ? visit.id : ''}` }),
+      onClick: () => {
+        if (unavailable || !this.#current() || !this.#results.contains(action)) return;
+        if (visit.kind === 'space') {
+          if (this.options.client?.connected) this.options.openSpace(visit.id);
+        } else this.options.openLobby(visit);
+      },
+    });
+    return element('article', { className: 'kl-room-history-row' }, icon,
+      element('div', { className: 'kl-room-history-copy' }, element('strong', { text: title, title: subtitle }), element('small', {}, 'Visited ', time, unavailable ? ` · ${unavailable}` : '')), action);
   }
 }

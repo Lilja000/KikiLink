@@ -406,7 +406,7 @@ describe("bounded social feed", () => {
     expect(root.activeElement).toBe(moveFocus ? search : input);
     expect(shortcut).not.toHaveBeenCalled();
     expect(request.mock.calls.filter(([method, path]) => method === "GET" && path !== "/v1/me")).toHaveLength(1);
-    expect(request.mock.calls.filter(([, path]) => path === "/v1/me")).toHaveLength(2);
+    expect(request.mock.calls.filter(([, path]) => path === "/v1/me")).toHaveLength(1);
     expect(button(view.element, "Post").disabled).toBe(!next);
   });
 
@@ -629,6 +629,32 @@ describe("one profile editor", () => {
     dispose.push(() => returning.destroy()); document.body.append(returning.element); returning.open(f);
     await vi.waitFor(() => expect(returning.busy).toBe(false));
     expect(f.frame.value).toBe("none"); expect(f.style.value).toBe("classic"); expect(f.gradientEnabled.checked).toBe(false);
+  });
+  it.each(["avatar", "banner"] as const)("restores the saved %s after clearing a link entered during the image download", async kind => {
+    const { client } = setup(async () => ({}));
+    vi.mocked(client.profile).mockResolvedValue({ ...profile(), [`${kind}Id`]: "saved-image" });
+    let finishDownload!: (image: Blob) => void;
+    const download = new Promise<Blob>(resolve => { finishDownload = resolve; });
+    vi.mocked(client.media).mockReturnValue(download);
+    const editor = new CloudProfileEditor(client, () => new SettingsStore(new MemoryKeyValueStorage()).get(), () => "Native", vi.fn());
+    dispose.push(() => editor.destroy());
+    const f = fields(), input = f[`${kind}Url`], preview = f[`${kind}Preview`];
+    editor.open(f);
+    await vi.waitFor(() => expect(client.media).toHaveBeenCalledTimes(1));
+    input.value = "https://example.test/draft.png";
+    editor.sourceChanged(kind);
+    const draft = document.createElement("img");
+    preview.replaceChildren(draft);
+
+    finishDownload(new Blob(["saved pixels"], { type: "image/png" }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(preview.firstElementChild).toBe(draft);
+    input.value = "";
+    editor.sourceChanged(kind);
+    expect(editor.restorePreview(kind)).toBe(true);
+    expect(preview.querySelector("img")?.src).toMatch(/^blob:/);
+    expect(client.media).toHaveBeenCalledTimes(1);
+    expect(editor.dirty).toBe(false);
   });
   it("keeps existing cloud image IDs when previews fail and uploads only a chosen replacement on Save", async () => {
     const { client, request } = setup(async (method, path, body) => path.startsWith("/v1/media/") ? { id: "new-avatar" } : method === "PUT" ? { ...profile(), ...(body as object), revision: 2 } : { items: [] });

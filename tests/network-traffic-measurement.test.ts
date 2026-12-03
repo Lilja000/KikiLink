@@ -22,7 +22,7 @@ it("measures deterministic five-minute scenarios at the BC send boundary", async
       if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event)!.add(fn);
     }, off: (event: string, fn: (...args: any[]) => void) => { listeners.get(event)?.delete(fn); } };
     const emit = (event: string, data?: unknown) => { for (const listener of listeners.get(event) ?? []) listener(data); };
-    vi.stubGlobal("Player", { MemberNumber: 101, Name: "Fixture", FriendNames: new Map(), FriendList: [], BlackList: [], GhostList: [] });
+    vi.stubGlobal("Player", { MemberNumber: 101, Name: "Fixture", FriendNames: new Map(), FriendList: scenario === "normal-chat" ? [202] : [], BlackList: [], GhostList: [] });
     vi.stubGlobal("ChatRoomData", { Name: "Fixture A", Space: "X" });
     vi.stubGlobal("ChatRoomCharacter", [Player, { MemberNumber: 202, Name: "Peer" }]);
     vi.stubGlobal("ServerIsLoggedIn", () => true); vi.stubGlobal("ServerPlayerIsInChatRoom", () => true);

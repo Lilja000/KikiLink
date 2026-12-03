@@ -157,6 +157,7 @@ export class CloudFeedView {
   #readTask: Promise<void> | undefined;
   #retryReadAfter = 0;
   #scrollSurface: HTMLElement | undefined;
+  #visibilityFrame: number | undefined;
   #postCreated: ((post: CloudPost) => void) | undefined;
   #postDeleted: ((id: number) => void) | undefined;
   #syncPosts: (() => Promise<boolean>) | undefined;
@@ -172,6 +173,13 @@ export class CloudFeedView {
   readonly #discussion = element("section", { className: "kl-cloud-card kl-feed-discussions", ariaLabel: "From your circle" });
 
   readonly #onVisible = () => this.observeFresh();
+  readonly #queueVisibility = () => {
+    if (this.#visibilityFrame !== undefined) return;
+    this.#visibilityFrame = requestAnimationFrame(() => {
+      this.#visibilityFrame = undefined;
+      this.observeFresh();
+    });
+  };
   readonly #onOnline = () => { this.#retryReadAfter = 0; this.observeFresh(); };
   constructor(readonly ui: SocialUI, readonly options: FeedOptions) {
     this.#draftHost = options.draftHost ?? this;
@@ -244,7 +252,9 @@ export class CloudFeedView {
   }
   #stopObserving(): void {
     this.#observer?.disconnect();
-    this.#scrollSurface?.removeEventListener("scroll", this.#onVisible);
+    this.#scrollSurface?.removeEventListener("scroll", this.#queueVisibility);
+    if (this.#visibilityFrame !== undefined) cancelAnimationFrame(this.#visibilityFrame);
+    this.#visibilityFrame = undefined;
     this.#scrollSurface = undefined;
   }
   #currentDraftSurface(): boolean {
@@ -303,10 +313,10 @@ export class CloudFeedView {
   #watchFresh(id: number): void {
     this.#stopObserving(); this.#fresh = id;
     this.#scrollSurface = this.element.closest<HTMLElement>(".kl-cloud") ?? this.element;
-    this.#scrollSurface.addEventListener("scroll", this.#onVisible, { passive: true });
+    this.#scrollSurface.addEventListener("scroll", this.#queueVisibility, { passive: true });
     const card = this.element.querySelector(`[data-post-id="${id}"]`);
     if (card && typeof IntersectionObserver !== "undefined") {
-      this.#observer = new IntersectionObserver(() => this.observeFresh(), { root: this.#scrollSurface });
+      this.#observer = new IntersectionObserver(this.#queueVisibility, { root: this.#scrollSurface });
       this.#observer.observe(card);
     }
     this.observeFresh();
@@ -672,9 +682,11 @@ export class CloudFeedView {
         .every(word => searchable.includes(word));
     };
     const updateStatus = () => {
-      status.textContent = total ? `${total} ${total === 1 ? "post" : "posts"}${this.#query ? ` matching “${this.#query}”` : ""}` : "";
-      list.querySelector(".kl-feed-empty")?.remove();
-      if (total) return;
+      const label = total ? `${total} ${total === 1 ? "post" : "posts"}${this.#query ? ` matching “${this.#query}”` : ""}` : "";
+      if (status.textContent !== label) status.textContent = label;
+      const empty = list.querySelector(".kl-feed-empty");
+      if (total) { empty?.remove(); return; }
+      if (empty) return;
       const browseFeed = saved && this.options.openFeed ? this.ui.button("Browse Feed", () => this.options.openFeed!(),
         preview ? undefined : "feed", preview ? "kl-social-button kl-social-primary" : "kl-social-button") : undefined;
       if (preview) {
@@ -782,21 +794,22 @@ export class CloudFeedView {
       }
       if (generation !== this.#generation || version !== this.#contentVersion) return false;
       const scroll = this.element.closest<HTMLElement>(".kl-cloud") ?? this.element;
-      const top = scroll.getBoundingClientRect().top;
-      const rows = [...list.querySelectorAll<HTMLElement>(".kl-feed-post")];
+      const rows = [...list.querySelectorAll<HTMLElement>(":scope > .kl-feed-post")];
+      const cards = new Map(rows.map(row => [Number(row.dataset.postId), row]));
+      const top = scroll.scrollTop > 0 ? scroll.getBoundingClientRect().top : 0;
       const anchor = scroll.scrollTop > 0 ? rows.find(row => row.getBoundingClientRect().bottom > top) : undefined;
       const anchorTop = anchor?.getBoundingClientRect().top;
       const active = (this.element.getRootNode() as Document | ShadowRoot).activeElement;
       let fresh: number | undefined;
       for (const [id, post] of this.#loaded) {
         if (incoming.has(id) || (id < coveredFrom && !post.pinnedAt && !post.featuredUntil)) continue;
-        list.querySelector(`[data-post-id="${id}"]`)?.remove();
+        cards.get(id)?.remove();
         this.#loaded.delete(id); this.#removePoll(id); if (seen.delete(id)) total--;
       }
       for (const next of [...incoming.values()].sort((a, b) => b.id - a.id)) {
         const post = this.#loaded.get(next.id);
         if (post) {
-          const card = list.querySelector<HTMLElement>(`[data-post-id="${post.id}"]`);
+          const card = cards.get(post.id);
           if (card) this.#patchPost(card, post, next);
         } else if (this.#promoted(next) || (!oldest && total < 20) || next.id > oldest) {
           const after = [...list.children].find(node => Number((node as HTMLElement).dataset.postId) < next.id);
@@ -823,10 +836,13 @@ export class CloudFeedView {
         cursor = this.#loaded.size ? Math.min(...this.#loaded.keys()) : 0;
         hasMore = !exhausted || [...incoming.keys()].some(id => id < cursor);
       }
-      more.hidden = !hasMore;
+      if (more.hidden === hasMore) more.hidden = !hasMore;
       updateFeedPageAction(more, total >= 100, "Load more posts", "Continue to older posts");
       updateStatus(); this.#renderDiscussions();
-      if (anchor?.isConnected && anchorTop !== undefined) scroll.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+      if (anchor?.isConnected && anchorTop !== undefined) {
+        const displacement = anchor.getBoundingClientRect().top - anchorTop;
+        if (displacement) scroll.scrollTop += displacement;
+      }
       if ((fresh || (this.#fresh && !this.#loaded.has(this.#fresh))) && !this.#query && this.#filter === "all") {
         const newest = Math.max(0, ...this.#loaded.keys());
         if (newest) this.#watchFresh(newest);
@@ -892,7 +908,10 @@ export class CloudFeedView {
     const featured = (post.featuredUntil ?? 0) > Date.now();
     const pinned = Boolean(post.pinnedAt) || this.#personallyPinned(post);
     const changed = card.dataset.pinned !== String(pinned) || card.dataset.featured !== String(featured);
-    card.dataset.pinned = String(pinned); card.dataset.featured = String(featured);
+    if (changed) {
+      card.dataset.pinned = String(pinned);
+      card.dataset.featured = String(featured);
+    }
     const authorMeta = this.options.platformPreview ? card.querySelector<HTMLElement>(":scope > .kl-feed-post-header .kl-social-meta") : null;
     let badges = (authorMeta ?? card).querySelector<HTMLElement>(":scope > .kl-feed-highlights");
     if (!pinned && !featured) badges?.remove();
@@ -908,14 +927,18 @@ export class CloudFeedView {
     const personal = card.querySelector<HTMLButtonElement>(".kl-post-personal-pin");
     if (personal) {
       const label = this.#personallyPinned(post) ? "Unpin your post" : "Pin your post";
-      personal.hidden = !!post.pinnedAt || !!post.community?.archived;
-      personal.setAttribute("aria-label", label); personal.title = label; personal.querySelector("span")!.textContent = label;
+      const hidden = !!post.pinnedAt || !!post.community?.archived;
+      if (personal.hidden !== hidden) personal.hidden = hidden;
+      if (personal.title !== label) {
+        personal.setAttribute("aria-label", label); personal.title = label; personal.querySelector("span")!.textContent = label;
+      }
     }
     const pin = card.querySelector<HTMLButtonElement>(".kl-post-pin-action");
     if (pin) {
       const label = post.pinnedAt ? "Unpin post" : "Pin post";
-      pin.setAttribute("aria-label", label); pin.title = label;
-      const text = pin.querySelector("span"); if (text && text.textContent !== label) text.textContent = label;
+      if (pin.title !== label) {
+        pin.setAttribute("aria-label", label); pin.title = label; pin.querySelector("span")!.textContent = label;
+      }
     }
   }
   #schedulePromotionSync(): void {
@@ -1092,17 +1115,32 @@ export class CloudFeedView {
         this.#pendingPost=attempt;this.#saveDraft(surface);
         const payload={text:draft,clientId,mediaIds:[...(attempt.mediaIds??[])],...(features.feedSpoilers?{spoilerMediaIds:[...(attempt.spoilerMediaIds??[])]}:{}),...(poll?{poll}:{})};
         if(!store.get(key))store.save(key,{action:'create',type:'post',targetId:null,postId:null},source,payload);
-        store.stage(key,payload,!!attempt.mediaIds);if(source.required)await this.#draftStore?.flush();
-        const created=await store.send<CloudPost>(key,current,async original=>{
-          const mediaIds:string[]=[],spoilerMediaIds:string[]=[];
-          for(const file of selected){
-            let asset=this.#uploaded.get(file);
-            if(!asset){let intent=this.#imageIntents.get(file);if(!intent){intent=new MediaUploadIntent(this.ui.options.client,file,source.generation);this.#imageIntents.set(file,intent);}
-              const uploaded=await intent.send(current,{transport:'request'});if(!current())throw new FeedContentError();asset=uploaded.id;this.#uploaded.set(file,asset);}
-            mediaIds.push(asset);if(spoilerFiles.includes(file))spoilerMediaIds.push(asset);
+        // Only an upload needs preparation and a second source check afterwards.
+        store.stage(key, payload, selected.length === 0 || attempt.mediaIds !== undefined);
+        if (source.required) await this.#draftStore?.flush();
+        const created = await store.send<CloudPost>(key, current, async original => {
+          const mediaIds: string[] = [], spoilerMediaIds: string[] = [];
+          for (const file of selected) {
+            let asset = this.#uploaded.get(file);
+            if (!asset) {
+              let intent = this.#imageIntents.get(file);
+              if (!intent) {
+                intent = new MediaUploadIntent(client, file, source.generation);
+                this.#imageIntents.set(file, intent);
+              }
+              const uploaded = await intent.send(current, { transport: "request" });
+              if (!current()) throw new CloudError("request_cancelled");
+              asset = uploaded.id;
+              this.#uploaded.set(file, asset);
+            }
+            mediaIds.push(asset);
+            if (spoilerFiles.includes(file)) spoilerMediaIds.push(asset);
           }
-          if(!current())throw new FeedContentError();this.#pendingPost={...attempt,mediaIds,spoilerMediaIds};this.#saveDraft(surface);if(source.required)await this.#draftStore?.flush();
-          return {...original,mediaIds,...features.feedSpoilers?{spoilerMediaIds}:{}};
+          if (!current()) throw new CloudError("request_cancelled");
+          this.#pendingPost = { ...attempt, mediaIds, spoilerMediaIds };
+          this.#saveDraft(surface);
+          if (source.required) await this.#draftStore?.flush();
+          return { ...original, mediaIds, ...(features.feedSpoilers ? { spoilerMediaIds } : {}) };
         });
         if(!created)return;
         if (!client.connected || client.memberNumber !== owner || client.origin !== origin || this.#accountEpoch !== epoch || clientId !== this.#clientId) return;
@@ -1265,6 +1303,7 @@ export class CloudFeedView {
       if (quickSave) {
         const label = post.bookmarked ? "Remove from saved" : "Save post";
         const save = this.ui.button(label, () => quickSave?.click(), "bookmark", "kl-social-button", false);
+        save.setAttribute("aria-pressed", String(Boolean(post.bookmarked)));
         Object.assign(save.dataset, { feedPreference: "bookmarked", onLabel: "Remove from saved", offLabel: "Save post" });
         primary.push(save);
       }
@@ -1398,23 +1437,31 @@ export class CloudFeedView {
     if (author) this.ui.updateAuthor(author, next.profile);
     const reactions = card.querySelector<HTMLElement>(":scope > .kl-feed-post-actions > .kl-reactions");
     if (reactions && reactions.dataset.snapshot !== JSON.stringify(next.reactions) &&
-        !reactions.matches(":focus-within") && !reactions.querySelector("details[open]"))
-      reactions.replaceWith(this.#reactions("post", next.id, next.reactions));
+        !reactions.matches(":focus-within") && !reactions.querySelector("details[open]")) {
+      const replacement = this.#reactions("post", next.id, next.reactions);
+      replacement.inert = Boolean(next.community?.archived);
+      reactions.replaceWith(replacement);
+    }
     const communityChanged = next.community?.id !== post.community?.id || next.community?.name !== post.community?.name;
+    const preferenceChanged = post.bookmarked !== next.bookmarked || post.hidden !== next.hidden || post.watching !== next.watching;
+    const commentsChanged = post.commentCount !== next.commentCount;
     Object.assign(post, next);
     if (!next.community) delete post.community;
     if (communityChanged || archiveChanged) this.#updatePostCommunity(card, post);
     this.#highlightPost(card, post);
-    for (const button of card.querySelectorAll<HTMLButtonElement>("[data-feed-preference]")) {
-      const value = post[button.dataset.feedPreference as "bookmarked" | "watching" | "hidden"];
-      const label = (value ? button.dataset.onLabel : button.dataset.offLabel)!;
-      button.title = label; button.setAttribute("aria-label", label); button.setAttribute("aria-pressed", String(Boolean(value))); button.querySelector("span")!.textContent = label;
+    if (preferenceChanged) {
+      for (const button of card.querySelectorAll<HTMLButtonElement>("[data-feed-preference]")) {
+        const value = post[button.dataset.feedPreference as "bookmarked" | "watching" | "hidden"];
+        const label = (value ? button.dataset.onLabel : button.dataset.offLabel)!;
+        if (button.title === label) continue;
+        button.title = label; button.setAttribute("aria-label", label); button.setAttribute("aria-pressed", String(Boolean(value))); button.querySelector("span")!.textContent = label;
+      }
     }
     if (textChanged) this.#updatePostText(card, post);
     if (mediaChanged) this.#postMedia(card, post.mediaIds, post.spoilerMediaIds);
     this.#postPoll(card, post);
-    this.#commentCount(card, post.id, 0, false);
-    this.#setPostArchive(card, post);
+    if (commentsChanged) this.#commentCount(card, post.id, 0, false);
+    if (archiveChanged) this.#setPostArchive(card, post);
   }
   #setPostArchive(card: HTMLElement, post: CloudPost): void {
     const archived = Boolean(post.community?.archived);
@@ -1655,8 +1702,8 @@ export class CloudFeedView {
     draft.addEventListener("input", remember);
     let cursor = 0, total = 0, busy = false, sending = false;
     const comments = new Map<number, CloudComment>(), rows = new Map<number, HTMLElement>();
+    const blocked = (member: number) => this.ui.options.isBlocked(member) || Boolean(this.ui.options.client.isProfileBlocked?.(member));
     const placeThreads = () => {
-      const blocked = (member: number) => this.ui.options.isBlocked(member) || Boolean(this.ui.options.client.isProfileBlocked?.(member));
       const removed: HTMLElement[] = [];
       for (const [id, comment] of comments) if (blocked(comment.author)) {
         const row = rows.get(id); if (row) removed.push(row);
@@ -1696,7 +1743,7 @@ export class CloudFeedView {
     this.#commentPruners.set(box, placeThreads);
     const addComment = (comment: CloudComment) => {
       const reportSource=this.#readAccess?.generation?this.#readAccess:this.#reportSource;
-      if (comments.has(comment.id) || this.ui.options.isBlocked(comment.author) || this.ui.options.client.isProfileBlocked?.(comment.author)) return;
+      if (comments.has(comment.id) || blocked(comment.author)) return;
       const body = element("p"); this.#formatMentionBody(body, comment);
       const row = element("article", { className: "kl-social-comment" }, body);
       row.dataset.commentId = String(comment.id);
@@ -1757,20 +1804,27 @@ export class CloudFeedView {
         const path = `/v1/feed/${postId}/comments?cursor=${cursor}&limit=20`;
         const page = targetAccess ? await targetAccess.request<CloudPage<CloudComment>>('GET', path) : await this.ui.options.client.request<CloudPage<CloudComment>>('GET', path);
         if (!box.isConnected) return;
-        for (const comment of page.items) if (total < 100) addComment(comment);
-        placeThreads();
         if (page.nextCursor !== null && (page.nextCursor <= 0 || (cursor > 0 && page.nextCursor <= cursor))) throw new CloudError("invalid_cursor");
-        cursor = page.nextCursor ?? 0; more.hidden = page.nextCursor === null;
+        const incoming = page.items.filter(comment => !comments.has(comment.id) && !blocked(comment.author));
+        if (total >= 100 && incoming.length) { list.replaceChildren(); comments.clear(); rows.clear(); total = 0; }
+        let nextCursor = page.nextCursor;
+        for (const [index, comment] of incoming.entries()) {
+          addComment(comment);
+          if (total === 100 && index + 1 < incoming.length) {
+            // Local filters and new replies can put the end of the window inside a server page.
+            nextCursor = comment.id;
+            break;
+          }
+        }
+        placeThreads();
+        cursor = nextCursor ?? 0; more.hidden = nextCursor === null;
         updateFeedPageAction(more, total >= 100, "Load more comments", "Next comments");
       } catch (error) {
         if (box.isConnected && targetAccess && feedRecoveryConflict(error)) this.#holdFeed();
         else if (box.isConnected) throw error;
       } finally { busy = false; }
     };
-    const more = pageAction(this.ui.button("Load more comments", async () => {
-      if (total >= 100) { list.replaceChildren(); comments.clear(); rows.clear(); total = 0; }
-      await load();
-    }));
+    const more = pageAction(this.ui.button("Load more comments", load));
     const send = this.ui.button("Send comment", async () => {
       if (readOnly() || drafts !== this.#commentDrafts || !box.isConnected) return;
       if (sending || !draft.value.trim()) { draft.focus(); return; }

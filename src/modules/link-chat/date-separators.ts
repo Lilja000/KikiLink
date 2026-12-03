@@ -12,22 +12,36 @@ export function syncDateSeparators(
   selector = "[data-message-time]",
   display: "full" | "compact" = "full",
 ): void {
-  for (const separator of container.querySelectorAll(":scope > .kl-date-separator")) separator.remove();
+  const unused = new Set(container.querySelectorAll<HTMLElement>(":scope > .kl-date-separator"));
   let previous = "";
   // Bounded to the displayed page; this never traverses the stored history.
   for (const row of container.querySelectorAll<HTMLElement>(selector)) {
     const timestamp = Number(row.dataset.messageTime), day = localDay(timestamp);
-    row.dataset.day = day;
+    if (row.dataset.day !== day) row.dataset.day = day;
     if (!day || day === previous) continue;
     previous = day;
-    const separator = document.createElement("div");
-    separator.className = "kl-date-separator"; separator.setAttribute("role", "separator");
-    const date = document.createElement("time"); date.dateTime = new Date(timestamp).toISOString();
-    date.title = fullDate.format(timestamp);
-    date.textContent = display === "compact" ? compactDate.format(timestamp) : date.title;
-    separator.setAttribute("aria-label", date.title); separator.append(date);
-    row.before(separator);
+    let separator = row.previousElementSibling;
+    let date = separator?.classList.contains("kl-date-separator") ? separator.querySelector("time") : null;
+    if (!date) {
+      separator = document.createElement("div");
+      separator.className = "kl-date-separator";
+      separator.setAttribute("role", "separator");
+      date = document.createElement("time");
+      separator.append(date);
+      row.before(separator);
+    }
+    const marker = date.parentElement!;
+    unused.delete(marker);
+    const iso = new Date(timestamp).toISOString();
+    if (date.dateTime !== iso) {
+      date.dateTime = iso;
+      date.title = fullDate.format(timestamp);
+      marker.setAttribute("aria-label", date.title);
+    }
+    const label = display === "compact" ? compactDate.format(timestamp) : date.title;
+    if (date.textContent !== label) date.textContent = label;
   }
+  for (const separator of unused) separator.remove();
 }
 
 export const DATE_SEPARATOR_STYLES = `

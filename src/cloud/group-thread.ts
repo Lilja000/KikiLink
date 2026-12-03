@@ -1,6 +1,6 @@
 import { ContentDialog } from '../modules/link-chat/content-dialog';
 import { openLocalMessageEditor } from '../modules/platform-shell/local-message-editor';
-import type { GroupMessagePresentation } from './group-message-presentation';
+import { groupAttachmentSummary, type GroupMessagePresentation } from './group-message-presentation';
 import type {ArchiveTarget} from '../modules/link-chat/conversation-archive';
 import {MediaUploadIntent,MediaGenerationError,mediaUploadError} from './media-upload-intent';
 import {confirmCloudBlock} from './account-control-ui';
@@ -76,6 +76,8 @@ export class CloudGroupThread {
   #version = 0;
   #active = true;
   #olderCursor = 0;
+  #hasNewerPage = false;
+  readonly #unseenArrivals = new Set<string>();
   #lastSequence = 0;
   #count = 0;
   #seen = new Set<string>();
@@ -88,10 +90,15 @@ export class CloudGroupThread {
   #updateAgain = false;
   #scroll: HTMLElement | null = null;
   readonly #onScroll = () => {
-    if (!this.#browsingPin && this.#canRead() && this.#atBottom()) {
+    if (this.#browsingPin || !this.#canRead()) return;
+    const distance = this.#distanceFromTail();
+    if (distance < 180) {
       this.options.readUntil?.(this.#lastSequence);
       this.#acknowledge([...this.#loadedMessages.values()], true);
-      this.#new.hidden = true;
+    }
+    if (distance <= 1) {
+      this.#unseenArrivals.clear();
+      this.#new.hidden = !this.#hasNewerPage;
     }
   };
   readonly #more: HTMLButtonElement;
@@ -130,7 +137,7 @@ export class CloudGroupThread {
     this.#fitComposer();
     this.#draftCount.textContent = `${this.draft.text.length} / 4000`;
     if (this.options.platformPreview) this.#draftCount.hidden = this.draft.text.length < 3600;
-    this.#send.disabled = !this.#canMutate()||this.#draft.readOnly||(!this.#reply.hasContent && !this.draft.mediaIds?.length && !this.draft.audioIds?.length) || Boolean(this.#sendState.pending || this.#sendState.upload?.files.length);
+    this.#send.disabled = !this.#canMutate(true)||this.#draft.readOnly||(!this.#reply.hasContent && !this.draft.mediaIds?.length && !this.draft.audioIds?.length) || Boolean(this.#sendState.pending || this.#sendState.upload?.files.length);
     this.#syncImages();
     this.#syncAudio();
     const first = this.#sendState.failed.values().next().value;
@@ -154,6 +161,7 @@ export class CloudGroupThread {
   readonly #pinRemove = element("button", { type: "button", className: "kl-social-icon-button kl-group-pin-remove", ariaLabel: "Unpin message", title: "Unpin message", hidden: true }, kikiIcon("close"));
   readonly #pinRow = element("div", { className: "kl-group-pin-row", hidden: true }, this.#pin, this.#pinRemove);
   readonly #pinStatus = element("p", { className: "kl-group-pin-status", role: "status", hidden: true });
+  #groupedPin: string | undefined;
   #browsingPin = false;
   #messageTarget: string | undefined;
   #pinBusy = false;
@@ -256,7 +264,11 @@ export class CloudGroupThread {
         event.preventDefault(); if (!this.#send.disabled) this.#send.click();
       }
     });
-    this.#new = ui.button("New messages", () => this.#browsingPin ? this.#latest() : this.#list.lastElementChild?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), "unread", "kl-social-button kl-group-new");
+    this.#new = ui.button("New messages", () => {
+      if (this.#browsingPin) return this.#latest();
+      if (this.#hasNewerPage) return this.updates();
+      this.#list.scrollTo({ top: this.#list.scrollHeight, behavior: "smooth" });
+    }, "unread", "kl-social-button kl-group-new");
     this.#new.hidden = true;
     this.#list.prepend(this.#more);
     this.#pin.addEventListener("click", () => { void this.ui.options.run(() => this.#jumpToPin()); });
@@ -358,8 +370,12 @@ export class CloudGroupThread {
     return s.owner===c.memberNumber&&s.origin===c.origin&&s.groupId===this.group.id&&s.conversationId===this.group.conversationId;
   }
   archiveChanged():void {this.#live?.signal(false);this.#syncDraft();}
-  #canMutate():boolean{return this.#active&&this.#identity()&&!this.options.archived?.()&&(this.options.history?.current()??true);}
-  #editable():boolean{return this.#canMutate()&&!this.#sendState.draftAction?.held;}
+  #canMutate(waitForVerification = false):boolean {
+    const history = this.options.history;
+    return this.#active && this.#identity() && !this.options.archived?.() &&
+      (!history || history.current() || waitForVerification && !!history.pendingVerification?.());
+  }
+  #editable(waitForVerification = false):boolean{return this.#canMutate(waitForVerification)&&!this.#sendState.draftAction?.held;}
   #openComposeTools(anchor: HTMLButtonElement): void {
     if (!this.#editable()) return;
     const draft = this.#draft;
@@ -393,7 +409,7 @@ export class CloudGroupThread {
       if(version===this.#version&&this.#canMutate()){
         if(action.target.kind==='delete'){
           const row=[...this.#list.querySelectorAll<HTMLElement>('[data-message-id]')].find(row=>row.dataset.messageId===action.target.messageId);
-          if(row)this.#removeMessage(row);
+          if(row){this.#removeMessage(row);this.#syncMessageLayout();this.#syncNewMessages();this.#historyTimeline.sync();}
         }else await this.#reactions?.refresh();
       }
     }finally{this.#notifyDraft();}
@@ -442,7 +458,7 @@ export class CloudGroupThread {
       catch (error) { console.error("[KikiLink:cloud-group] Draft view failed", error); }
     }
     if (changed) {
-      try { this.options.draftChanged?.(this.draft.text || (this.draft.audioIds?.length ? "Audio" : this.draft.mediaIds?.length ? "Image" : "")); }
+      try { this.options.draftChanged?.(this.draft.text || groupAttachmentSummary(this.draft)); }
       catch (error) { console.error("[KikiLink:cloud-group] Draft observer failed", error); }
     }
   }
@@ -523,7 +539,15 @@ export class CloudGroupThread {
   }
   isReading(): boolean { return !this.#browsingPin && this.#canRead() && this.#atBottom(); }
   #canRead(): boolean { return this.#active && (this.options.history?.current()??true) && !this.#historyArchive.active && !this.#historyCopies.active && !this.#historyTimeline.active && document.visibilityState !== "hidden" && (this.options.canRead?.() ?? true); }
-  #atBottom(): boolean { return !this.#scroll || this.#scroll.scrollHeight - this.#scroll.scrollTop - this.#scroll.clientHeight < 180; }
+  #distanceFromTail(): number { return this.#list.scrollHeight - this.#list.scrollTop - this.#list.clientHeight; }
+  #atBottom(): boolean { return !this.#scroll || this.#distanceFromTail() < 180; }
+  #syncNewMessages(): void {
+    for (const id of this.#unseenArrivals) {
+      const message = this.#loadedMessages.get(id);
+      if (!message || this.ui.options.isBlocked(message.sender)) this.#unseenArrivals.delete(id);
+    }
+    if (!this.#browsingPin) this.#new.hidden = !this.#unseenArrivals.size && !this.#hasNewerPage;
+  }
   async loadOlder(): Promise<void> {
     if (this.#loading || !this.#active) return;
     const version = this.#version; this.#loading = true;
@@ -541,10 +565,10 @@ export class CloudGroupThread {
       this.#more.after(fragment); this.#syncMessageLayout(); this.#olderCursor = page.nextCursor ?? 0;
       const scroll = this.#list;
       if (!this.#scroll && scroll) { this.#scroll = scroll; scroll.addEventListener("scroll", this.#onScroll, { passive: true }); }
-      if (anchor && top !== undefined && scroll) scroll.scrollTop += anchor.getBoundingClientRect().top - top;
       this.#more.hidden = page.nextCursor === null || this.#count >= 200;
+      if (anchor && top !== undefined) scroll.scrollTop += anchor.getBoundingClientRect().top - top;
       if (!this.#count) this.#list.append(element("p", { className: "kl-group-empty", text: this.options.platformPreview ? "Start with a hello" : "Say hello. This is the start of your conversation." }));
-      if (!anchor) { this.#list.lastElementChild?.scrollIntoView?.({ block: "nearest" }); this.#live?.resume(); }
+      if (!anchor) { this.#list.scrollTop = this.#list.scrollHeight; this.#live?.resume(); }
       const read = !this.#browsingPin && this.#canRead() && (!anchor || this.#atBottom());
       this.options.observed?.(page.items, read);
       this.#acknowledge(page.items, read); this.#historyTimeline.sync();
@@ -575,37 +599,54 @@ export class CloudGroupThread {
         }
         return;
       }
-      const first = this.#list.querySelector<HTMLElement>("[data-sequence]");
-      const known = this.options.messageChanges && first ? `&knownFrom=${first.dataset.sequence}` : "";
+      const first = this.options.messageChanges && this.#list.querySelector<HTMLElement>("[data-sequence]");
+      const known = first ? `&knownFrom=${first.dataset.sequence}` : "";
       const page = await this.#historyRequest<CloudPage<CloudMessage> & { removedIds?: string[] }>("GET", `/v1/conversations/${this.group.conversationId}/messages?limit=40&direction=forward&cursor=${this.#lastSequence}${known}`);
       if (version !== this.#version) return;
+      const distance = this.#distanceFromTail();
+      const atBottom = distance < 180;
+      const followTail = distance <= 1;
+      const incoming = page.items.filter(message => !this.#seen.has(message.id) && !this.ui.options.isBlocked(message.sender));
       const removed = new Set(page.removedIds ?? []);
-      for (const row of this.#list.querySelectorAll<HTMLElement>("[data-message-id]")) if (removed.has(row.dataset.messageId!)) {
-        this.#removeMessage(row);
-      }
-      const scroll = this.#list;
-      const atBottom = !scroll || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 180;
-      for (const message of page.items) {
-        this.#lastSequence = Math.max(this.#lastSequence, message.sequence);
-        if (this.ui.options.isBlocked(message.sender)) continue;
-        if (this.#seen.has(message.id)) continue;
-        this.#list.querySelector(".kl-group-empty")?.remove();
-        this.#seen.add(message.id); this.#loadedMessages.set(message.id, message); this.#lastSequence = Math.max(this.#lastSequence, message.sequence);
-        this.#insert(message); this.#count++;
-      }
-      while (this.#list.querySelectorAll("[data-message-id]").length > 200) {
-        const first = this.#list.querySelector("[data-message-id]")!;
-        if (first instanceof HTMLElement) {
-          const id = first.dataset.messageId ?? "";
-          this.#seen.delete(id); this.#loadedMessages.delete(id);
+      // Capture a reading anchor only when a change can shrink content above the reader.
+      let restore: (() => void) | undefined;
+      let layoutChanged = false;
+      if (removed.size) {
+        for (const id of removed) this.#loadedMessages.delete(id);
+        for (const row of this.#list.querySelectorAll<HTMLElement>("[data-actionable]")) {
+          if (!removed.has(row.dataset.messageId!)) continue;
+          if (!layoutChanged && !followTail) restore = this.#captureHistoryPosition();
+          this.#removeMessage(row);
+          layoutChanged = true;
         }
-        first.remove(); this.#count--;
       }
-      this.#syncMessageLayout();
-      this.#new.onclick = null;
-      this.#new.hidden = atBottom && page.nextCursor === null;
-      if (page.nextCursor !== null) { this.#new.hidden = false; this.#new.onclick = () => void this.ui.options.run(() => this.updates()); }
-      if (atBottom) this.#list.lastElementChild?.scrollIntoView?.({ block: "nearest" });
+      if (!followTail && !layoutChanged && incoming.length && this.#count + incoming.length > 200) restore = this.#captureHistoryPosition();
+      for (const message of page.items) this.#lastSequence = Math.max(this.#lastSequence, message.sequence);
+      if (incoming.length) this.#list.querySelector(".kl-group-empty")?.remove();
+      let arrival = false;
+      for (const message of incoming) {
+        if (this.#seen.has(message.id)) continue;
+        this.#seen.add(message.id); this.#loadedMessages.set(message.id, message); this.#count++;
+        const row = this.#insert(message);
+        if (!row.hidden) {
+          arrival = true;
+          if (!followTail && message.text !== null) this.#unseenArrivals.add(message.id);
+        }
+      }
+      if (incoming.length && this.#count > 200) {
+        const rows = this.#list.querySelectorAll<HTMLElement>("[data-message-id]");
+        for (let i = 0; i < rows.length - 200; i++) {
+          const first = rows[i]!, id = first.dataset.messageId!;
+          this.#seen.delete(id); this.#loadedMessages.delete(id);
+          first.remove(); this.#count--; layoutChanged = true;
+        }
+      }
+      if (arrival || layoutChanged || this.options.platformPreview && this.#groupedPin !== this.group.pinnedMessage?.id) this.#syncMessageLayout();
+      this.#hasNewerPage = page.nextCursor !== null;
+      if (followTail) this.#unseenArrivals.clear();
+      this.#syncNewMessages();
+      if (followTail && arrival) this.#list.scrollTop = this.#list.scrollHeight;
+      else restore?.();
       const read = this.#canRead() && atBottom;
       this.options.observed?.(page.items, read);
       this.#acknowledge(page.items, read); this.#historyTimeline.sync();
@@ -616,7 +657,7 @@ export class CloudGroupThread {
   }
   async send(): Promise<void> {
     if (this.#historyTimeline.active) return;
-    if (this.#sendState.pending || this.#sendState.upload?.files.length || !this.#editable() || (!this.#reply.hasContent && !this.draft.mediaIds?.length && !this.draft.audioIds?.length)) return;
+    if (this.#sendState.pending || this.#sendState.upload?.files.length || !this.#editable(true) || (!this.#reply.hasContent && !this.draft.mediaIds?.length && !this.draft.audioIds?.length)) return;
     const submission = this.#sendState.restored ?? { text: this.draft.text, clientId: this.draft.clientId, mediaIds: [...(this.draft.mediaIds ?? [])], audioIds: [...(this.draft.audioIds ?? [])],action:this.#draftAction() };
     this.#live?.signal(false);
     this.#draft.focus({ preventScroll: true });
@@ -641,6 +682,7 @@ export class CloudGroupThread {
   async #submit(submission: GroupSubmission, detach: boolean): Promise<void> {
     const version = this.#version, { text, clientId, mediaIds = [], audioIds = [] } = submission;
     const state = this.#sendState;
+    const submittedAtScrollTop = this.#list.scrollTop;
     const nextClientId = detach ? crypto.randomUUID() : this.draft.clientId;
     state.pending = submission;
     if (detach) {
@@ -658,7 +700,7 @@ export class CloudGroupThread {
         text, clientId, membershipVersion: this.group.membershipVersion, keyVersion: this.group.keyVersion,
         schemaVersion: 1, encryption: "server-aes-256-gcm",
         ...(mediaIds.length ? { mediaIds } : {}), ...(audioIds.length ? { audioIds } : {}),
-      },()=>version===this.#version&&this.#canMutate());
+      },()=>version===this.#version&&this.#canMutate(),this.options.history?.pendingVerification);
       if(!result)throw new Error('Message not confirmed. Its original details are kept.');
       message=result;
       state.failed.delete(submission);
@@ -671,24 +713,31 @@ export class CloudGroupThread {
       throw error;
     } finally { state.pending = undefined; this.#notifyDraft(restored); }
     if (version !== this.#version) return;
+    const followSend = !this.#browsingPin && (this.#list.scrollTop === submittedAtScrollTop || this.#distanceFromTail() <= 1);
     if (!this.#browsingPin && !this.#seen.has(message.id)) {
       this.#list.querySelector(".kl-group-empty")?.remove();
       this.#seen.add(message.id); this.#loadedMessages.set(message.id, message); this.#insert(message); this.#count++;
       this.#syncMessageLayout();
     }
-    // A refresh failure cannot turn an accepted send into a retry. Keep the
-    // receive cursor before this send so intervening messages are still fetched.
-    await this.updates();
-    if (!this.#browsingPin) this.#list.lastElementChild?.scrollIntoView?.({ block: "nearest" });
+    if (followSend) this.#list.scrollTop = this.#list.scrollHeight;
+    // The write is confirmed. Reconcile intervening arrivals from the previous
+    // receive cursor independently of the submitter and its next draft.
+    void this.ui.options.run(async () => {
+      try { await this.updates(); }
+      catch { if (version === this.#version && this.#active) throw new CloudError("sent_group_history_unavailable"); }
+    });
   }
-  #insert(message: CloudMessage): void {
+  #insert(message: CloudMessage): HTMLElement {
+    const last = this.#list.lastElementChild;
+    if (last instanceof HTMLElement && Number(last.dataset.sequence) < message.sequence) return this.#list.appendChild(this.#row(message));
     const next = [...this.#list.children].find(node => node instanceof HTMLElement && Number(node.dataset.sequence) > message.sequence);
-    this.#list.insertBefore(this.#row(message), next ?? null);
+    return this.#list.insertBefore(this.#row(message), next ?? null);
   }
   #syncMessageLayout(): void {
     syncDateSeparators(this.#list, "[data-message-time]", this.options.platformPreview ? "compact" : "full");
     if (!this.options.platformPreview) return;
     const pinned = this.group.pinnedMessage?.id;
+    this.#groupedPin = pinned;
     let previous: CloudMessage | undefined;
     for (const row of this.#list.querySelectorAll<HTMLElement>(".kl-group-message")) {
       const message = this.#messages.get(row);
@@ -698,7 +747,8 @@ export class CloudGroupThread {
         message.createdAt >= previous.createdAt && message.createdAt - previous.createdAt < 300_000;
       row.toggleAttribute("data-grouped", grouped);
       const author = row.querySelector<HTMLButtonElement>(".kl-social-name");
-      if (author) author.tabIndex = grouped ? -1 : 0;
+      const tabIndex = grouped ? -1 : 0;
+      if (author && author.tabIndex !== tabIndex) author.tabIndex = tabIndex;
       previous = message;
     }
   }
@@ -794,20 +844,24 @@ export class CloudGroupThread {
     const result = await this.#historyRequest<{ items: Array<{ messageId: string; state: "delivered" | "read" | null }> }>(
       "POST", `/v1/conversations/${this.group.conversationId}/receipts/query`, { ids: messageIds },
     );
-    for (const { messageId: id, state } of result.items) {
+    const states = new Map(result.items.map(item => [item.messageId, item.state]));
+    if (!states.size) return;
+    for (const row of this.#list.querySelectorAll<HTMLElement>("[data-message-id]")) {
+      const id = row.dataset.messageId!, state = states.get(id);
+      if (state === undefined) continue;
       const message = this.#loadedMessages.get(id);
-      const row = [...this.#list.querySelectorAll<HTMLElement>("[data-message-id]")].find(node => node.dataset.messageId === id);
-      const indicator = row?.querySelector<HTMLElement>(".kl-message-receipt");
+      const indicator = row.querySelector<HTMLElement>(".kl-message-receipt");
       if (!message || !indicator) continue;
       message.receiptState = state;
-      updateMessageReceipt(indicator, state === "read" ? "read" : "sent", "Read by everyone");
+      const rendered = state === "read" ? "read" : "sent";
+      if (indicator.dataset.state !== rendered) updateMessageReceipt(indicator, rendered, "Read by everyone");
     }
   }
   #replyTo(row: HTMLElement): void {
     const message = this.#messages.get(row);
     if (!this.#editable() || !row.isConnected || !message || message.text === null || !row.dataset.actionable || this.ui.options.isBlocked(message.sender)) return;
     const name = row.querySelector(".kl-social-name")?.textContent || `Member ${message.sender}`;
-    this.#reply.replyTo(name, message.text || "Image"); this.#replyMessageId = message.id; this.#controls.close();
+    this.#reply.replyTo(name, message.text || groupAttachmentSummary(message)); this.#replyMessageId = message.id; this.#controls.close();
   }
   async #copy(row: HTMLElement): Promise<void> {
     const message = this.#messages.get(row);
@@ -836,7 +890,10 @@ export class CloudGroupThread {
       done: () => {
         if (!row.isConnected) return;
         const restore = this.#captureHistoryPosition();
-        if (mode === 'delete' && this.#replyMessageId === message.id) { this.#reply.cancel(); this.#replyMessageId = undefined; }
+        if (mode === 'delete') {
+          this.#unseenArrivals.delete(message.id); this.#syncNewMessages();
+          if (this.#replyMessageId === message.id) { this.#reply.cancel(); this.#replyMessageId = undefined; }
+        }
         row.replaceWith(this.#row(original)); this.#renderPin(); this.#syncMessageLayout(); this.#historyTimeline.sync();
         this.options.localChanged?.(); restore?.();
       },
@@ -873,24 +930,27 @@ export class CloudGroupThread {
       this.ui.button("Report", () => this.options.report(row, message.id), "warning"),
       this.ui.button("Block in Cloud", () => confirmCloudBlock(this.ui,row,message.sender,()=>this.#canMutate()&&row.isConnected,async () => {
         for (const node of this.#list.querySelectorAll<HTMLElement>(".kl-group-message")) {
-          if (this.#messages.get(node)?.sender === message.sender) { this.#seen.delete(node.dataset.messageId!); node.remove(); this.#count--; }
+          if (this.#messages.get(node)?.sender === message.sender) {
+            const id = node.dataset.messageId!;
+            this.#seen.delete(id); this.#loadedMessages.delete(id); node.remove(); this.#count--;
+          }
         }
-        this.#controls.close();
+        this.#syncNewMessages(); this.#controls.close();
       }, opener), "lock"));
     return actions;
   }
   #removeMessage(row: HTMLElement): void {
     if (this.group.pinnedMessage?.id === row.dataset.messageId) { this.group.pinnedMessage = { ...this.group.pinnedMessage!, text: null }; this.#renderPin(); }
-    row.querySelector(".kl-group-message-text")!.textContent = "Message removed";
-    row.querySelector(".kl-group-message-images")?.remove();
+    const content = row.querySelector(".kl-group-message-text");
+    if (content) content.textContent = "Message removed";
+    for (const attachment of row.querySelectorAll(".kl-group-message-images, .kl-message-audio")) attachment.remove();
     delete row.dataset.media;
     row.querySelector(".kl-message-reactions")?.remove();
     row.querySelector(".kl-message-side-actions")?.remove();
     row.querySelector(".kl-message-bubble")?.removeAttribute("tabindex");
     this.#messages.delete(row);
     if (row.dataset.messageId) this.#loadedMessages.delete(row.dataset.messageId);
-    delete row.dataset.actionable; this.#controls.close(); this.#historyTimeline.sync();
-    if (this.options.platformPreview) this.#syncMessageLayout();
+    delete row.dataset.actionable; this.#controls.close();
   }
   #renderPin(): void {
     const pin = this.group.pinnedMessage && this.#project(this.group.pinnedMessage);
@@ -907,8 +967,9 @@ export class CloudGroupThread {
       void this.ui.options.client.profile(pin.sender).then(() => { if (this.#active && version === this.#version && this.group.pinnedMessage?.id === pin.id) this.#renderPin(); }).catch(() => {});
     }
     const author = profile?.displayName || `Member ${pin.sender}`;
-    const excerpt = pin.text === null ? "Message unavailable" : pin.text ? parseInlineReplyContext(pin.text)?.content ?? pin.text : "Image";
-    this.#pin.replaceChildren(kikiIcon("pin"), element("span", { text: `Pinned message · ${author}: ${excerpt.replace(/\s+/gu, " ").slice(0, 160)}` }));
+    const excerpt = pin.text === null ? "Message unavailable" : pin.text ? parseInlineReplyContext(pin.text)?.content ?? pin.text : groupAttachmentSummary(pin);
+    const label = `Pinned message · ${author}: ${excerpt.replace(/\s+/gu, " ").slice(0, 160)}`;
+    if (this.#pin.textContent !== label) this.#pin.replaceChildren(kikiIcon("pin"), element("span", { text: label }));
     this.#pin.title = "Go to pinned message";
   }
   #pinAction(messageId:string|null):()=>Promise<void>{const revision=this.group.pinRevision??0;return ()=>this.#setPin(messageId,revision);}
@@ -944,7 +1005,7 @@ export class CloudGroupThread {
     if (!this.#active || this.#loading || this.#updating) return;
     const version = this.#version;
     this.#messageTarget = id; this.options.messageTargetChanged?.(id);
-    this.#browsingPin = true; this.#new.hidden = false; this.#new.textContent = "Back to latest"; this.#new.onclick = null;
+    this.#browsingPin = true; this.#new.hidden = false; this.#new.textContent = "Back to latest";
     this.#new.setAttribute("aria-label", "Back to latest");
     this.#pinStatus.textContent = "Finding message…"; this.#pinStatus.hidden = false;
     this.#loading = true; this.#pin.disabled = true;
@@ -994,6 +1055,7 @@ export class CloudGroupThread {
       const page = await this.#historyRequest<CloudPage<CloudMessage>>("GET", `/v1/conversations/${this.group.conversationId}/messages?limit=40&direction=backward&cursor=0`);
       if (version !== this.#version) return;
       this.#browsingPin = false; this.#messageTarget = undefined; this.options.messageTargetChanged?.(undefined);
+      this.#hasNewerPage = false; this.#unseenArrivals.clear();
       this.#pinStatus.hidden = true; this.#olderCursor = page.nextCursor ?? 0; this.#seen.clear(); this.#loadedMessages.clear(); this.#count = 0; this.#lastSequence = 0;
       this.#controls.close(); this.#list.replaceChildren(this.#more); this.#new.hidden = true; this.#new.textContent = "New messages";
       this.#new.setAttribute("aria-label", "New messages");
@@ -1005,7 +1067,7 @@ export class CloudGroupThread {
       }
       this.#more.hidden = page.nextCursor === null;
       this.#syncMessageLayout();
-      this.#list.lastElementChild?.scrollIntoView?.({ block: "nearest" });
+      this.#list.scrollTop = this.#list.scrollHeight;
       this.options.observed?.(page.items, this.#canRead());
       this.#acknowledge(page.items, this.#canRead());
     } finally { this.#loading = false; }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemoryKeyValueStorage, SettingsStore } from "../src/core/settings";
 import type { ConversationMeta, LinkMessage } from "../src/core/types";
 import type { ChatCaptureResult } from "../src/storage/chat-repository";
@@ -116,6 +116,21 @@ function setup(): {
 }
 
 describe("ChatService", () => {
+  it("keeps recipient acknowledgements when a delayed POST confirms storage", async () => {
+    const repository = new MemoryChatRepository();
+    const chat = new ChatService(repository, new SettingsStore(new MemoryKeyValueStorage()));
+    const { message } = await chat.captureCloud({
+      peerNumber: 202, peerName: "Friend", direction: "outgoing", content: "Hello", sentAt: 100, includeRoom: false,
+    }, { id: "cloud-out:test", delivery: "waiting" }, false);
+    const scan = vi.spyOn(repository, "getMessages");
+    await chat.updateDelivery(202, message.id, { delivery: "delivered" });
+    await expect(chat.updateDelivery(202, message.id, { delivery: "sent", cloudSequence: 12 })).resolves.toMatchObject({ delivery: "delivered", cloudSequence: 12 });
+    await chat.updateDelivery(202, message.id, { delivery: "read" });
+    await expect(chat.updateDelivery(202, message.id, { delivery: "delivered" })).resolves.toMatchObject({ delivery: "read" });
+    expect(await chat.updateDelivery(303, message.id, { delivery: "failed" })).toBeUndefined();
+    expect(scan).not.toHaveBeenCalled();
+  });
+
   it("hides saved self reconnect notices without deleting announcements, normal messages or raw history", async () => {
     const { repository, settings, service: legacy } = setup();
     const base = { direction: "incoming" as const, peerNumber: 999, peerName: "Kiki", includeRoom: true, roomName: "VOID" };

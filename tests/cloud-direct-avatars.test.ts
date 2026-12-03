@@ -156,7 +156,7 @@ it.each([
   const submitted = (quoted ? "> Reply to Kiki: Earlier message\n" : "") + "First message";
   await h.service.setDraft(202, "Person 202", submitted);
   await h.view.openChat(202, "Person 202");
-  vi.spyOn(CloudDirect.prototype, "shouldUse").mockReturnValue(true);
+  vi.spyOn(CloudDirect.prototype, "deliveryRoute").mockReturnValue(true);
   const send = vi.spyOn(CloudDirect.prototype, "send").mockImplementation(async (peerNumber, peerName, content) => {
     await gate.promise;
     if (failed) throw new Error("Message has not been sent.");

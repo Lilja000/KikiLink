@@ -29,6 +29,201 @@ async function setup(pins = false, platformPreview = false, presentation?: Group
 }
 const button = (root: ParentNode, label: string) => root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
 
+it("stops an open group audio player and discards a pending playback request when the message is removed", async () => {
+  const { thread, request, group, messages } = await setup();
+  const attached = { ...messages[0]!, id: "audio", sequence: 3, audioIds: [crypto.randomUUID()] };
+  let removed = false;
+  let release!: (value: unknown) => void;
+  const metadata = new Promise(resolve => { release = resolve; });
+  request.mockImplementation(async (_method, path) => {
+    if (path === "/v1/groups/g") return group;
+    if (path === "/v1/me") return metadata;
+    return removed ? { items: [], removedIds: [attached.id], nextCursor: null } : { items: [attached], nextCursor: null };
+  });
+  await thread.updates();
+  const row = thread.element.querySelector<HTMLElement>('[data-message-id="audio"]')!;
+  const audio = row.querySelector("audio")!;
+  const pause = vi.spyOn(audio, "pause");
+  row.querySelector<HTMLButtonElement>(".kl-message-audio button")!.click();
+  expect(request).toHaveBeenCalledWith("GET", "/v1/me");
+  removed = true;
+  await thread.updates();
+  release({ memberNumber: 101 });
+  expect(row.querySelector(".kl-message-audio")).toBeNull();
+  await vi.waitFor(() => expect(pause).toHaveBeenCalled());
+  expect(row.textContent).toContain("Message removed");
+  expect(request.mock.calls.some(([, path]) => path?.includes("/playback"))).toBe(false);
+});
+
+it("labels an audio-only group message as audio in both a reply and a pinned preview", async () => {
+  const { thread, group, messages, request } = await setup(true);
+  const audio = { ...messages[0]!, id: "audio", sequence: 3, text: "", audioIds: [crypto.randomUUID()] };
+  request.mockImplementation(async (_method, path) => path === "/v1/groups/g"
+    ? { ...group, pinnedMessage: audio } : { items: [audio], nextCursor: null });
+  await thread.updates();
+  const row = thread.element.querySelector<HTMLElement>('[data-message-id="audio"]')!;
+  button(row, "Reply to message").click();
+  expect(thread.element.querySelector(".kl-composer-reply .kl-message-reply-excerpt")!.textContent).toBe("Audio");
+  expect(thread.element.querySelector(".kl-group-pin-bar")!.textContent).toMatch(/: Audio$/);
+});
+
+it("leaves a reader near the bottom in place on idle polls and only follows visible arrivals from the tail", async () => {
+  const { thread, request, group, messages } = await setup(true, true);
+  const history = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  const bar = thread.element.querySelector<HTMLButtonElement>(".kl-group-pin-bar")!;
+  const tailScroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  Object.defineProperties(history, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  history.scrollTop = 700;
+  let items: CloudMessage[] = [];
+  request.mockImplementation(async (_method, path) => path === "/v1/groups/g"
+    ? { ...group, pinnedMessage: messages[0] } : { items, nextCursor: null });
+  await thread.updates();
+  tailScroll.mockClear();
+  const mutations: MutationRecord[] = [];
+  const observer = new MutationObserver(records => mutations.push(...records));
+  observer.observe(history, { subtree: true, attributes: true, childList: true });
+  const pin = bar.lastChild;
+  const calls = vi.spyOn(history, "querySelectorAll");
+  for (let i = 0; i < 3; i++) {
+    items = i === 0 ? [] : messages;
+    await thread.updates();
+  }
+  expect(tailScroll).not.toHaveBeenCalled();
+  expect([...mutations, ...observer.takeRecords()]).toHaveLength(0);
+  observer.disconnect();
+  expect(calls.mock.calls.filter(([selector]) => selector === ".kl-group-message" || selector === "[data-message-id]")).toHaveLength(0);
+  expect(bar.lastChild).toBe(pin);
+  items = [{ ...messages[0]!, id: "near", sequence: 3 }];
+  await thread.updates();
+  expect(tailScroll).not.toHaveBeenCalled();
+  expect(history.scrollTop).toBe(700);
+  expect(thread.element.querySelector<HTMLButtonElement>(".kl-group-new")!.hidden).toBe(false);
+  history.scrollTop = 800;
+  items = [{ ...messages[0]!, id: "tail", sequence: 4 }];
+  await thread.updates();
+  expect(history.scrollTop).toBe(history.scrollHeight);
+  expect(thread.element.querySelector<HTMLButtonElement>(".kl-group-new")!.hidden).toBe(true);
+});
+
+it("keeps the same message anchored when the last older page hides its load button", async () => {
+  const { thread, request, messages } = await setup();
+  const history = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  const more = history.querySelector<HTMLButtonElement>(".kl-group-load")!;
+  more.hidden = false;
+  history.scrollTop = 140;
+  const first = history.querySelector<HTMLElement>('[data-message-id="m0"]')!;
+  vi.spyOn(first, "getBoundingClientRect").mockImplementation(() => new DOMRect(
+    0, 160 + (more.hidden ? 0 : 54) + (history.querySelector('[data-message-id="older"]') ? 90 : 0) - history.scrollTop, 300, 36));
+  const top = first.getBoundingClientRect().top;
+  request.mockResolvedValue({ items: [{ ...messages[0]!, id: "older", sequence: 0 }], nextCursor: null });
+  await thread.loadOlder();
+  expect(more.hidden).toBe(true);
+  expect(first.getBoundingClientRect().top).toBe(top);
+});
+
+it("scans group rows once for a batch of receipts and avoids repainting unchanged checks", async () => {
+  const { thread, request, group, messages } = await setup(false, true);
+  thread.options.messageReceipts = true;
+  const history = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  const mine = Array.from({ length: 30 }, (_, i) => ({ ...messages[0]!, id: `own${i}`, sender: 101, sequence: i + 3 }));
+  const receipts = mine.map(m => ({ messageId: m.id, state: "read" }));
+  request.mockImplementation(async (method, path) => path === "/v1/groups/g" ? group
+    : method === "POST" ? { items: receipts } : { items: mine, nextCursor: null });
+  await thread.updates();
+  const scans = vi.spyOn(history, "querySelectorAll");
+  await thread.refreshReceipts();
+  expect(scans.mock.calls.filter(([selector]) => selector === "[data-message-id]")).toHaveLength(1);
+  const indicators = [...history.querySelectorAll<HTMLElement>(".kl-message-receipt")];
+  expect(indicators).toHaveLength(mine.length);
+  expect(indicators.every(node => node.dataset.state === "read")).toBe(true);
+  const write = vi.spyOn(indicators[0]!, "setAttribute");
+  await thread.refreshReceipts();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("shows New messages only for visible arrivals and keeps a paginated catch-up available at the bottom", async () => {
+  const { thread, request, group, messages, ui } = await setup();
+  const history = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  const banner = thread.element.querySelector<HTMLButtonElement>(".kl-group-new")!;
+  Object.defineProperties(history, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  vi.spyOn(ui.options, "isBlocked").mockImplementation(n => n === 404);
+  let items: CloudMessage[] = [];
+  let nextCursor: number | null = null;
+  request.mockImplementation(async (_method, path) => path === "/v1/groups/g" ? group : { items, nextCursor });
+  await thread.updates();
+  expect(banner.hidden).toBe(true);
+  items = [messages[0]!, { ...messages[0]!, id: "blocked", sequence: 3, sender: 404 }];
+  await thread.updates();
+  expect(banner.hidden).toBe(true);
+  items = [{ ...messages[0]!, id: "visible", sequence: 4 }];
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  items = [];
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  history.scrollTop = 800; history.dispatchEvent(new Event("scroll"));
+  expect(banner.hidden).toBe(true);
+  items = [{ ...messages[0]!, id: "next", sequence: 5 }]; nextCursor = 5;
+  await thread.updates();
+  history.dispatchEvent(new Event("scroll"));
+  expect(banner.hidden).toBe(false);
+  items = [{ ...messages[0]!, id: "last", sequence: 6 }]; nextCursor = null;
+  banner.click();
+  await vi.waitFor(() => expect(history.querySelector('[data-message-id="last"]')).not.toBeNull());
+  expect(banner.hidden).toBe(true);
+});
+
+it("drops only removed or newly blocked arrivals from the group notification while reading older messages", async () => {
+  const { thread, request, group, messages, ui } = await setup();
+  const history = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  const banner = thread.element.querySelector<HTMLButtonElement>(".kl-group-new")!;
+  Object.defineProperties(history, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  const blocked = new Set<number>();
+  vi.spyOn(ui.options, "isBlocked").mockImplementation(member => blocked.has(member));
+  let items: CloudMessage[] = [3, 4].map(sequence => ({ ...messages[0]!, id: `arrival${sequence}`, sequence }));
+  let removedIds: string[] = [];
+  let nextCursor: number | null = null;
+  request.mockImplementation(async (_method, path) => path === "/v1/groups/g" ? group : { items, removedIds, nextCursor });
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  items = []; removedIds = ["arrival3"];
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  removedIds = ["arrival4"];
+  await thread.updates();
+  expect(banner.hidden).toBe(true);
+
+  items = [{ ...messages[0]!, id: "later", sequence: 5 }]; removedIds = [];
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  blocked.add(202);
+  items = [{ ...messages[0]!, id: "blocked-newer", sequence: 6 }]; nextCursor = 6;
+  await thread.updates();
+  expect(banner.hidden).toBe(false);
+  items = [{ ...messages[0]!, id: "blocked-last", sequence: 7 }]; nextCursor = null;
+  await thread.updates();
+  expect(banner.hidden).toBe(true);
+});
+
+it("drops a locally hidden original when a removal and a new visible message arrive together", async () => {
+  const presentation = new GroupMessagePresentation(new MemoryKeyValueStorage(), 101, "https://group.test");
+  const { thread, request, group, messages } = await setup(false, true, presentation);
+  const hidden = { ...messages[1]!, id: "hidden", sequence: 3 };
+  const visible = { ...messages[0]!, id: "visible", sequence: 4 };
+  presentation.change(group, undefined, hidden, null, false);
+  let remove = false;
+  request.mockImplementation(async (_method, path) => path === "/v1/groups/g" ? group : remove
+    ? { items: [visible], removedIds: [hidden.id], nextCursor: null } : { items: [hidden], nextCursor: null });
+  await thread.updates();
+  remove = true; await thread.updates();
+  expect(thread.element.querySelector('[data-message-id="visible"]')).not.toBeNull();
+  presentation.clearSession();
+  const timeline = vi.spyOn(ThreadHistoryTimelinePanel.prototype, "open").mockImplementation(() => {});
+  const tools = thread.element.querySelector<HTMLDetailsElement>(".kl-group-history-tools")!;
+  tools.open = true; button(tools, "Show combined history").click();
+  expect(timeline.mock.calls[0]![1].live()).not.toContainEqual(expect.objectContaining({ id: hidden.id }));
+});
+
 it("expires retained group edits under the device history setting and keeps session-only edits off disk",async()=>{
   const h=await setup(), storage=new MemoryKeyValueStorage(), message={...h.messages[1]!,createdAt:Date.now()-2*86400000};
   let days=30;
@@ -220,7 +415,7 @@ it("sends the shared quote format, cancels cleanly and retains an excerpt when t
   const sent = thread.element.querySelector<HTMLElement>('[data-message-id="sent"]')!;
   expect(sent.querySelector(".kl-message-reply-author")!.textContent).toBe("Snowy");
   expect(sent.querySelector(".kl-message-reply-excerpt")!.textContent).toBe("Hello there");
-  expect(bubbles[0]!.textContent).toBe("Message removed");
+  await vi.waitFor(() => expect(bubbles[0]!.textContent).toBe("Message removed"));
   expect(bubbles[0]!.parentElement!.querySelector(".kl-message-side-actions")).toBeNull();
   expect(thread.element.textContent).not.toMatch(/unverified quote/i); expect(draft.text).toBe("");
   expect(thread.element.querySelector<HTMLElement>(".kl-composer-reply")!.hidden).toBe(true);
@@ -372,15 +567,52 @@ it("restores an untouched failed submission in a replacement thread", async () =
 });
 
 it("does not restore or offer a retry after an accepted message's history refresh fails", async () => {
-  const { thread, draft, request, messages } = await setup();
+  const { thread, draft, request, messages, errors } = await setup();
   request.mockImplementation(async (method: string) => {
     if (method === "POST") return { ...messages[1]!, id: "sent", sequence: 3, text: "Draft" };
     throw new Error("History unavailable");
   });
-  await expect(thread.send()).rejects.toThrow("History unavailable");
+  await expect(thread.send()).resolves.toBeUndefined();
+  await vi.waitFor(() => expect(errors).toContainEqual(expect.objectContaining({ code: "sent_group_history_unavailable" })));
   expect(draft.text).toBe(""); expect(button(thread.element, "Retry")).toBeNull();
   expect(thread.element.querySelector('[data-message-id="sent"]')).not.toBeNull();
   await thread.send(); expect(request.mock.calls.filter(([method]) => method === "POST")).toHaveLength(1);
+});
+
+it("shows a confirmed group send at the tail before history responds and preserves later scrolling", async () => {
+  const { thread, group, messages, request } = await setup();
+  const list = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  Object.defineProperties(list, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  list.scrollTop = 800;
+  const refresh = deferred<typeof group>();
+  request.mockImplementation(async (method, path) => method === "POST"
+    ? { ...messages[1]!, id: "sent", sequence: 4 } : path === "/v1/groups/g" ? refresh.promise
+    : { items: [{ ...messages[0]!, id: "gap", sequence: 3 }], nextCursor: null });
+  let confirmed = false;
+  const sending = thread.send().then(() => { confirmed = true; });
+  try {
+    await vi.waitFor(() => expect(list.querySelector('[data-message-id="sent"]')).not.toBeNull());
+    expect(confirmed).toBe(true);
+    expect(list.scrollTop).toBe(list.scrollHeight);
+    list.scrollTop = 350;
+  } finally { refresh.resolve(group); await sending; }
+  await vi.waitFor(() => expect(list.querySelector('[data-message-id="gap"]')).not.toBeNull());
+  expect(list.scrollTop).toBe(350);
+});
+
+it("keeps the reading position when the sender scrolls away while the write is pending", async () => {
+  const { thread, group, messages, request } = await setup();
+  const list = thread.element.querySelector<HTMLElement>(".kl-group-history")!;
+  Object.defineProperties(list, { scrollHeight: { value: 1000 }, clientHeight: { value: 200 } });
+  list.scrollTop = 800;
+  const write = deferred<CloudMessage>();
+  request.mockImplementation(async (method, path) => method === "POST" ? write.promise
+    : path === "/v1/groups/g" ? group : { items: [], nextCursor: null });
+  const pending = thread.send();
+  list.scrollTop = 400;
+  write.resolve({ ...messages[1]!, id: "sent", sequence: 3 });
+  await pending;
+  expect(list.scrollTop).toBe(400);
 });
 
 it("stops offering retries without changing an untouched restored draft's id", async () => {

@@ -93,6 +93,27 @@ describe("social stability regressions", () => {
     expect(list.querySelectorAll(".kl-date-separator")).toHaveLength(2);
     expect(list.querySelectorAll("[data-message-time]")).toHaveLength(4);
   });
+  it("keeps existing day markers and performs no DOM writes on an unchanged 120-message transcript", () => {
+    const list = document.createElement("div");
+    for (let index = 0; index < 120; index++) {
+      const row = document.createElement("article");
+      row.dataset.messageTime = String(new Date(2026, 8, 1 + Math.floor(index / 10), 12).getTime() + index);
+      list.append(row);
+    }
+    syncDateSeparators(list);
+    const original = [...list.querySelectorAll(".kl-date-separator")];
+    expect(original).toHaveLength(12);
+    const observer = new MutationObserver(() => {});
+    observer.observe(list, { subtree: true, childList: true, attributes: true, characterData: true });
+    try {
+      syncDateSeparators(list);
+      expect(observer.takeRecords()).toHaveLength(0);
+      expect([...list.querySelectorAll(".kl-date-separator")]).toEqual(original);
+      syncDateSeparators(list, undefined, "compact");
+      expect(list.querySelector("time")?.textContent).toBe("1 Sept");
+      expect(list.querySelector(".kl-date-separator")).toBe(original[0]);
+    } finally { observer.disconnect(); }
+  });
   it("keeps report input after failure, prevents duplicate clicks, and confirms only saved reports", async () => {
     let fail!: (error: Error) => void;
     let lost=true;const request=vi.fn(async(method:string,..._args:any[])=>{if(method==='GET')return{features:{}};if(lost){lost=false;return new Promise((_resolve,reject)=>{fail=reject;});}return{id:9};});

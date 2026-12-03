@@ -34,12 +34,21 @@ export class GroupMutationIntent {
   identity():boolean{return this.client.memberNumber===this.#owner&&this.client.origin===this.#origin;}
   hold():void{this.#held=true;this.notice='This action belongs to an earlier or unverified group state. Its original details are kept. Discard it and open current information before starting another action.';}
   observe(source:GroupMutationSource|undefined):void{if(source?.generation!==this.source?.generation||this.source?.required&&!source?.required)this.hold();}
-  async send<T=Record<string,unknown>>(data:Record<string,unknown>,current:()=>boolean):Promise<T|undefined>{
-    if(!this.identity()||!current()||this.held||this.busy)return;
+  async send<T=Record<string,unknown>>(data:Record<string,unknown>,current:()=>boolean,pendingVerification?:()=>Promise<unknown>|undefined):Promise<T|undefined>{
+    if(!this.identity()||this.held||this.busy)return;
+    let verification: Promise<unknown> | undefined;
+    if (!current()) {
+      verification = pendingVerification?.();
+      if (!verification) return;
+    }
     const kind=this.target.kind,method=kind==='delete'?'DELETE':kind==='reaction'?'PUT':'POST';
     this.#pending??={...structuredClone(data),...(kind==='send'?{membershipVersion:this.target.membershipVersion,keyVersion:this.target.keyVersion}: {})};
     this.#busy=true;
     try{
+      if (verification) {
+        await verification;
+        if (!this.identity() || this.held || !current()) return;
+      }
       if(!this.client.connected)throw new CloudError('cloud_temporarily_unavailable');
       // Older isolated views retain their unbound wire shapes. They cannot adopt
       // a generation at retry time; the server rejects them on restored databases.
@@ -49,11 +58,15 @@ export class GroupMutationIntent {
         this.notice='';return result;
       }
       const me=await this.client.request<unknown>('GET','/v1/me');
+      if (!current() && pendingVerification) await pendingVerification();
       if(!current())return;
       if(!this.identity()||!object(me)||me.memberNumber!==undefined&&me.memberNumber!==this.#owner)throw new ModerationGenerationError();
       const source=groupMutationSource(me);this.observe(source);this.#guard.accept(me);const access=this.#guard.capture();
       if(this.held||this.source.required&&!access.generation||access.generation!==undefined&&access.generation!==this.source.generation||!access.generation&&object(me.directRecovery)&&me.directRecovery.restored===true)throw new ModerationGenerationError();
       const result=await access.request<Record<string,unknown>>(method,this.target.path,structuredClone(this.#pending));
+      // A live invalidation can re-check the same history while a write is
+      // outstanding. Keep the original verification and re-check its view.
+      if (!current() && pendingVerification) await pendingVerification();
       if(!current()){this.notice='The result arrived after leaving this view. The original action is kept for an explicit retry.';return;}
       if(this.held||!this.identity())throw new ModerationGenerationError();
       if(access.generation){

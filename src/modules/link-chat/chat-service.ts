@@ -68,7 +68,7 @@ export class ChatService {
   async #captureUnlocked(
     canonicalEvent: BeepEvent,
     activeConversation: boolean,
-    cloud?: Pick<LinkMessage, "id" | "clientMessageId" | "cloudMediaIds" | "cloudAudioIds" | "cloudMentions" | "cloudId" | "cloudSequence" | "cloudGeneration" | "delivery" | "deliveryError">,
+    cloud?: Pick<LinkMessage, "id" | "cloudInboxNotificationPending" | "clientMessageId" | "cloudMediaIds" | "cloudAudioIds" | "cloudMentions" | "cloudId" | "cloudSequence" | "cloudGeneration" | "delivery" | "deliveryError">,
     historicalRead?: boolean,
     current?: () => boolean,
   ): Promise<LinkMessage> {
@@ -123,7 +123,7 @@ export class ChatService {
 
   async captureCloud(event: BeepEvent, metadata: Pick<LinkMessage, "id" | "clientMessageId" | "cloudMediaIds" | "cloudAudioIds" | "cloudMentions" | "cloudId" | "cloudSequence" | "cloudGeneration" | "delivery" | "deliveryError">, active: boolean): Promise<{ message: LinkMessage; fresh: boolean }> {
     return this.#enqueuePeerMutation(event.peerNumber, async () => {
-      const old = (await this.#getMessagesUnlocked(event.peerNumber, this.settings.getSection("linkChat").maxMessagesPerConversation)).find(m => m.id === metadata.id);
+      const old = await this.#getCloudMessageUnlocked(event.peerNumber, metadata.id);
       if (old) return { message: old, fresh: false };
       const message = await this.#captureUnlocked(canonicalizeBeepEvent(event), active, metadata);
       if (active && message.direction === "incoming" && message.cloudSequence) this.#notifyCloudRead(event.peerNumber, message.cloudSequence, message.cloudGeneration);
@@ -145,7 +145,7 @@ export class ChatService {
   }
   /** Imports a server envelope without sending, notifying or manufacturing a read receipt. */
   async restoreCloud(event: BeepEvent, metadata: Pick<LinkMessage, "id" | "clientMessageId" | "cloudMediaIds" | "cloudAudioIds" | "cloudMentions" | "cloudId" | "cloudSequence" | "cloudGeneration" | "delivery" | "deliveryError">,
-    read: boolean, current: () => boolean = () => true, retain = false): Promise<{ message: LinkMessage; fresh: boolean } | undefined> {
+    read: boolean, current: () => boolean = () => true, retain = false, inbox?: "defer-notification" | "receive"): Promise<{ message: LinkMessage; fresh: boolean; notifyInbox: boolean } | undefined> {
     return this.#enqueuePeerMutation(event.peerNumber, async () => {
       if (!current()) return;
       const previous = await this.#getStoredConversationUnlocked(event.peerNumber);
@@ -154,11 +154,13 @@ export class ChatService {
       if (!current()) return;
       const old = messages.find(m => m.direction === event.direction && (m.id === metadata.id ||
         !!metadata.cloudId && m.cloudId === metadata.cloudId || !!metadata.clientMessageId && m.clientMessageId === metadata.clientMessageId));
+      const pending = old?.cloudInboxNotificationPending === true && old.cloudId === metadata.cloudId && old.cloudGeneration === metadata.cloudGeneration;
       let message: LinkMessage;
       if (old && previous) {
         const rank = { waiting: 0, failed: 0, sent: 1, delivered: 2, read: 3 };
         const delivery = old.delivery && metadata.delivery && rank[old.delivery] > rank[metadata.delivery] ? old.delivery : metadata.delivery ?? old.delivery;
         message = { ...old, ...metadata, id: old.id, read: old.read || read, ...(delivery ? { delivery } : {}) };
+        if (inbox === "receive" || message.read || !pending) delete message.cloudInboxNotificationPending;
         if (this.#ephemeralMessages.get(event.peerNumber)?.some(m => m.id === old.id)) {
           this.#ephemeralMessages.set(event.peerNumber, this.#ephemeralMessages.get(event.peerNumber)!.map(m => m.id === old.id ? message : m));
         } else if (this.settings.getSection("linkChat").saveHistory) {
@@ -167,29 +169,35 @@ export class ChatService {
         }
         if (!old.read && message.read && previous) await this.#saveConversation({ ...previous, unread: Math.max(0, previous.unread - 1) });
       } else {
-        message = await this.#captureUnlocked(canonicalizeBeepEvent(event), false, metadata, read, current);
+        const fields = inbox === "defer-notification" && !read && !old ? { ...metadata, cloudInboxNotificationPending: true as const } : metadata;
+        message = await this.#captureUnlocked(canonicalizeBeepEvent(event), false, fields, read, current);
       }
       if (!current()) return;
       if (retain || this.#cloudHistory.get(event.peerNumber)?.has(message.id)) {
         const history = this.#cloudHistory.get(event.peerNumber) ?? new Map<string, LinkMessage>();
         history.set(message.id, message); this.#cloudHistory.set(event.peerNumber, history);
       }
-      return { message: structuredClone(message), fresh: !old };
+      return { message: structuredClone(message), fresh: !old, notifyInbox: inbox === "receive" && !message.read && (!old || pending) };
     });
   }
   releaseCloudHistory(peer: number): void { this.#cloudHistory.delete(peer); }
-  async #replaceRetainedMessage(message: LinkMessage): Promise<void> {
+  async #replaceRetainedMessage(message: LinkMessage): Promise<boolean> {
     const peer = message.peerNumber, ephemeral = this.#ephemeralMessages.get(peer);
+    let retained: boolean;
     if (ephemeral?.some(m => m.id === message.id)) {
       this.#ephemeralMessages.set(peer, ephemeral.map(m => m.id === message.id ? message : m));
+      retained = true;
     } else {
-      // Updating a session-only old receipt must not reinsert it beyond retention.
-      const session = this.#cloudHistory.get(peer)?.has(message.id);
-      if (!session || (await this.repository.getMessages(peer, Number.MAX_SAFE_INTEGER)).some(m => m.id === message.id))
-        await this.repository.addMessage(message);
+      // A receipt may outlive the session history or a concurrent durable clear.
+      retained = await this.repository.replaceMessageIfPresent(message);
     }
     // A failed durable write must remain retryable rather than looking applied in memory.
-    if (this.#cloudHistory.get(peer)?.has(message.id)) this.#cloudHistory.get(peer)!.set(message.id, message);
+    const history = this.#cloudHistory.get(peer);
+    if (history?.has(message.id)) {
+      history.set(message.id, message);
+      retained = true;
+    }
+    return retained;
   }
   async changeLocalMessage(target: LinkMessage, text: string | null, current: () => boolean, located = false): Promise<void> {
     await this.#enqueuePeerMutation(target.peerNumber, async () => {
@@ -220,13 +228,16 @@ export class ChatService {
 
   async updateDelivery(peer: number, id: string, metadata: Partial<Pick<LinkMessage, "cloudMentions" | "cloudId" | "cloudSequence" | "cloudGeneration" | "delivery" | "deliveryError">>): Promise<LinkMessage | undefined> {
     return this.#enqueuePeerMutation(peer, async () => {
-      const message = (await this.#getMessagesUnlocked(peer, Number.MAX_SAFE_INTEGER)).find(m => m.id === id);
+      const message = await this.#getCloudMessageUnlocked(peer, id);
       if (!message) return;
-      const safeMetadata = message.delivery === "read" && metadata.delivery && metadata.delivery !== "read"
-        ? { ...metadata, delivery: "read" as const, deliveryError: "" }
-        : metadata;
-      const updated = { ...message, ...safeMetadata };
-      await this.#replaceRetainedMessage(updated);
+      // Inbox receipts or history can arrive before the original POST response.
+      const updated = { ...message, ...metadata };
+      if (metadata.delivery && (message.delivery === "read" && metadata.delivery !== "read" ||
+          message.delivery === "delivered" && (metadata.delivery === "sent" || metadata.delivery === "waiting"))) {
+        updated.delivery = message.delivery;
+        updated.deliveryError = "";
+      }
+      if (!await this.#replaceRetainedMessage(updated)) return;
       return structuredClone(updated);
     });
   }
@@ -236,7 +247,7 @@ export class ChatService {
         .find(m => m.direction === "outgoing" && m.cloudId === cloudId);
       if (!message || message.delivery === "read" || message.delivery === delivery) return message ? structuredClone(message) : undefined;
       const updated: LinkMessage = { ...message, delivery, deliveryError: "" };
-      await this.#replaceRetainedMessage(updated);
+      if (!await this.#replaceRetainedMessage(updated)) return;
       return structuredClone(updated);
     });
   }
@@ -254,6 +265,7 @@ export class ChatService {
     if (isReconnectNotice(event, this.ownMemberNumber)) return false;
     const canonicalEvent = canonicalizeBeepEvent(event);
     return this.#enqueuePeerMutation(canonicalEvent.peerNumber, async () => {
+      if (this.repository.allowsRecentBeep?.(canonicalEvent.peerNumber, canonicalEvent.sentAt) === false) return false;
       const stored = await this.#getStoredConversationUnlocked(canonicalEvent.peerNumber);
       if (stored?.hiddenAt !== undefined && canonicalEvent.sentAt <= stored.hiddenAt) return false;
       const messages = await this.#getMessagesUnlocked(canonicalEvent.peerNumber, 500);
@@ -347,11 +359,25 @@ export class ChatService {
   }
 
   async getMessages(peerNumber: number, limit = 300): Promise<LinkMessage[]> {
+    return this.#enqueuePeerMutation(peerNumber, () => this.#getVisibleMessagesUnlocked(peerNumber, limit));
+  }
+
+  /** Read an empty page and its surviving portable preview under the same peer lock. */
+  async getThreadPage(peerNumber: number, limit: number): Promise<{ messages: LinkMessage[]; savedPreview?: string }> {
     return this.#enqueuePeerMutation(peerNumber, async () => {
-      if (!this.presentation?.hasPeer(peerNumber)) return this.#getMessagesUnlocked(peerNumber, limit);
-      const messages = await this.#getMessagesUnlocked(peerNumber, Number.MAX_SAFE_INTEGER);
-      return this.presentMessages(messages).slice(-limit);
+      const messages = await this.#getVisibleMessagesUnlocked(peerNumber, limit);
+      if (messages.length) return { messages };
+      const conversation = await this.#getVisibleConversationUnlocked(peerNumber);
+      if (!conversation || conversation.lastMessageAt <= 0) return { messages };
+      const { lastMessage } = await this.#presentConversation(conversation);
+      return lastMessage ? { messages, savedPreview: lastMessage } : { messages };
     });
+  }
+
+  async #getVisibleMessagesUnlocked(peerNumber: number, limit: number): Promise<LinkMessage[]> {
+    if (!this.presentation?.hasPeer(peerNumber)) return this.#getMessagesUnlocked(peerNumber, limit);
+    const messages = await this.#getMessagesUnlocked(peerNumber, Number.MAX_SAFE_INTEGER);
+    return this.presentMessages(messages).slice(-limit);
   }
   presentMessages(messages: LinkMessage[]): LinkMessage[] {
     const presentation = this.presentation;
@@ -360,10 +386,24 @@ export class ChatService {
   async #presentConversation(conversation: ConversationMeta): Promise<ConversationMeta> {
     if (!this.presentation?.hasPeer(conversation.peerNumber)) return conversation;
     const raw = await this.#getMessagesUnlocked(conversation.peerNumber, Number.MAX_SAFE_INTEGER);
-    if (raw.at(-1)?.sentAt !== conversation.lastMessageAt) return conversation;
+    if (raw.at(-1)?.sentAt !== conversation.lastMessageAt &&
+        (conversation.lastDirection !== "outgoing" || !this.presentation.hasPeer(conversation.peerNumber, conversation.lastMessageAt))) return conversation;
     const last = this.presentMessages(raw).at(-1);
     return { ...conversation, lastMessage: last?.content || (last?.cloudAudioIds?.length ? "Audio" : last?.cloudMediaIds?.length ? "Image" : ""),
       lastMessageAt: last?.sentAt ?? 0, lastDirection: last?.direction ?? "incoming" };
+  }
+
+  async #getCloudMessageUnlocked(peer: number, id: string): Promise<LinkMessage | undefined> {
+    // Self-chat can hide legacy native echoes by comparing pairs of messages.
+    if (peer === this.ownMemberNumber) {
+      return (await this.#getMessagesUnlocked(peer, Number.MAX_SAFE_INTEGER)).find(message => message.id === id);
+    }
+    const historical = this.#cloudHistory.get(peer)?.get(id);
+    if (historical) return historical;
+    const ephemeral = this.#ephemeralMessages.get(peer)?.find(message => message.id === id);
+    if (ephemeral) return canonicalizeStoredMessage(ephemeral);
+    const stored = await this.repository.getMessage(peer, id);
+    return stored && this.#repairStoredMessage(stored);
   }
 
   async #getMessagesUnlocked(peerNumber: number, limit = 300): Promise<LinkMessage[]> {
@@ -701,9 +741,8 @@ export class ChatService {
     const canonical = canonicalizeStoredMessage(message);
     if (canonical === message) return message;
     try {
-      // Chat repositories use message ids as put keys, so this replaces the legacy row rather
-      // than adding a duplicate. Account-synced wrappers also mark the cleaned snapshot dirty.
-      await this.repository.addMessage(canonical);
+      // A legacy formatting repair must also respect a concurrent history clear.
+      await this.repository.replaceMessageIfPresent(canonical);
     } catch {
       // A read remains useful even when a best-effort legacy-row repair cannot be committed.
     }

@@ -1,5 +1,21 @@
 [
   {
+    "version": "2.0.12",
+    "date": "2026-12-02",
+    "title": "KikiLink 2.0, from the redesign to mutual Matches",
+    "summary": "Version 2.0.0 gave KikiLink a new layout. By 2.0.10 you could meet someone through Matches, see what you both enjoy and start a conversation from the same card.",
+    "highlights": [
+      "Start on Home for your Overview, Inbox and Saved posts. Feed has its own tab, and Chat keeps direct, group and archived conversations together.",
+      "Explore brings communities, rooms and events together. Open a community’s channels, see what’s on its calendar, or visit Workshop to browse and install other players’ creations.",
+      "In Game, open your room presets, edit Custom activities or join a shared listening session in Music. For public uploads, choose a temporary WaifuVault link or a longer-lived AnonDrop link for images and music.",
+      "Drag and zoom your profile photo to frame it, then click the portrait to see the original. Chats, mentions and search results show the names and photos people share. You can change your status from the profile menu.",
+      "Mutual friends and community lists keep your place as they refresh. Menus fit inside the window, search filters are easier to clear, and Super compact gives the open page the full panel, even in landscape.",
+      "Open Explore → Matches to create a card. Preview a saved Club Wardrobe outfit from head to toe or upload a photo. Search Club backgrounds by name or category, or set your own from Gallery, a link or an upload.",
+      "Swipe, Like or Pass, and use Undo for your last swipe. Cards highlight shared languages, relationship goals and preferences you both share. When you both like each other, you each get a notification and can start a chat or send a friend request.",
+      "The Orbit launcher puts the wolf and crescent inside a flat gold ring. Under the KikiLink name, you can see how many accounts have registered."
+    ]
+  },
+  {
     "version": "1.1.0",
     "date": "2026-10-04",
     "title": "A Feed with more ways to connect",

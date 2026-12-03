@@ -12,10 +12,13 @@ export interface ChatRepository {
   hydratePortableChats?(records:PortableChatRecords,current?:()=>boolean):Promise<void>;
   deviceHistoryDatabase?(owner: number): string | undefined;
   deviceHistoryImportPolicy?(): ChatImportPolicy;
+  allowsRecentBeep?(peerNumber: number, sentAt: number): boolean;
   prepareDeviceHistoryImport?(): void;
   /** Commits a captured message, its conversation, and retention as one storage operation. */
   captureMessage(message: LinkMessage, conversation: ConversationMeta, keepNewest: number): Promise<ChatCaptureResult>;
   addMessage(message: LinkMessage): Promise<void>;
+  replaceMessageIfPresent(message: LinkMessage): Promise<boolean>;
+  getMessage(peerNumber: number, id: string): Promise<LinkMessage | undefined>;
   getMessages(peerNumber: number, limit?: number): Promise<LinkMessage[]>;
   getConversation(peerNumber: number): Promise<ConversationMeta | undefined>;
   listConversations(): Promise<ConversationMeta[]>;

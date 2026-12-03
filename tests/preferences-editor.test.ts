@@ -2,6 +2,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { PreferencesEditor, compatibilityDetails } from "../src/cloud/preferences-editor";
 import { CloudError, type CloudClient } from "../src/cloud/client";
+import { CloudSyncQueue } from "../src/cloud/sync-queue";
+import { MemoryKeyValueStorage } from "../src/core/settings";
 import { CLOUD_STYLES } from "../src/cloud/styles";
 import { LINK_CHAT_STYLES } from "../src/modules/link-chat/styles";
 import type { PreferenceLevel, Preferences } from "../src/cloud/preference-model";
@@ -18,14 +20,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setup(platform = false) {
+function setup(platform = false, withQueue = false) {
   let data: Preferences = {
     mode: "private",
     ratings: {},
     revision: 0,
     catalogVersion: catalog.version,
   };
-  let listener: (kind: string) => void = () => {};
+  const listeners = new Set<(kind: string) => void>();
   const request = vi.fn(async (method: string, path: string, input?: any) => {
     expect(path).toBe("/v1/preferences/me");
     if (method === "PATCH") {
@@ -56,9 +58,11 @@ function setup(platform = false) {
   const client = {
     memberNumber: 101, origin: 'https://cloud.test', connected: true,
     request: (method: string, path: string, input?: any) => path === '/v1/me' ? Promise.resolve({memberNumber:101,features:{}}) : request(method,path,input),
-    subscribe: (fn: typeof listener) => { listener = fn; return () => {}; },
+    subscribe: (fn: (kind: string) => void) => { listeners.add(fn); return () => listeners.delete(fn); },
   } as unknown as CloudClient;
-  const editor = new PreferencesEditor(client, undefined, platform);
+  const queue = withQueue ? new CloudSyncQueue(client, new MemoryKeyValueStorage(), { current: () => true, lock: (_, action) => action() }) : undefined;
+  if (queue) cleanup.push(() => queue.destroy());
+  const editor = new PreferencesEditor(client, queue, platform);
   cleanup.push(() => editor.destroy());
   document.body.append(editor.element);
   const button = (label: string) => [...editor.element.querySelectorAll("button")].find(candidate => candidate.textContent === label)!;
@@ -67,7 +71,7 @@ function setup(platform = false) {
     client,
     request,
     button,
-    session: () => listener("session"),
+    session: () => listeners.forEach(listener => listener("session")),
     set: (next: Preferences) => { data = structuredClone(next); },
     data: () => structuredClone(data),
   };
@@ -165,6 +169,43 @@ it("uses the same preference visibility draft and save status from the Privacy s
   expect(h.editor.element.querySelector('[role="status"]')?.textContent).toBe("Preferences saved.");
   h.button("Manage preference visibility").click();
   expect(open).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("saves a return to Private made during a visibility write, including after leaving Privacy (queue: %s)", async withQueue => {
+  const h = setup(true, withQueue);
+  const field = h.editor.profilePrivacyField(() => {});
+  document.body.append(field);
+  await h.editor.load();
+  h.editor.setProfilePrivacyActive(true);
+  const select = field.querySelector("select")!;
+  const choose = (mode: Preferences["mode"]) => { select.value = mode; select.dispatchEvent(new Event("change")); };
+  choose("public");
+  choose("private");
+  expect(h.editor.dirty).toBe(false);
+  expect(field.textContent).not.toContain("Saving");
+
+  const send = h.request.getMockImplementation()!;
+  let finish!: () => void;
+  const delayed = new Promise<void>(resolve => { finish = resolve; });
+  h.request.mockImplementation(async (method, path, input) => {
+    if (method === "PATCH" && input.mode === "public") await delayed;
+    return send(method, path, input);
+  });
+  choose("public");
+  const saving = h.editor.save();
+  await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith("PATCH", "/v1/preferences/me", { mode: "public", updates: {}, revision: 0 }));
+  choose("private");
+  h.editor.setProfilePrivacyActive(false);
+  finish();
+  await saving;
+  expect(h.request.mock.calls.filter(call => call[0] === "PATCH").map(call => call[2])).toEqual([
+    { mode: "public", updates: {}, revision: 0 },
+    { mode: "private", updates: {}, revision: 1 },
+  ]);
+  expect(h.editor.dirty).toBe(false);
+  await h.editor.load();
+  h.editor.setProfilePrivacyActive(true);
+  expect(select.value).toBe("private");
 });
 
 it("identifies disabled Community and loads preferences after the server becomes available", async () => {
@@ -422,12 +463,22 @@ it("merges a revision conflict and reapplies only the local partial update", asy
   const remoteId = catalog.items.find(item => item.id !== localId)!.id;
   firstRow(h.editor).querySelector<HTMLButtonElement>(".kl-preference-quick--like")!.click();
   h.set({ mode: "friends", ratings: { [remoteId]: "dislike" }, revision: 7, catalogVersion: catalog.version });
-  h.request.mockRejectedValueOnce(new CloudError("preferences_changed_on_another_device", 409));
-  await h.editor.save();
+  let reject!: (error: CloudError) => void;
+  h.request.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  const saving = h.editor.save();
+  await vi.waitFor(() => expect(reject).toBeTypeOf("function"));
+  const select = h.editor.element.querySelector<HTMLSelectElement>('[aria-label="Preference privacy"]')!;
+  for (const mode of ["public", "private"]) {
+    select.value = mode;
+    select.dispatchEvent(new Event("change"));
+  }
+  reject(new CloudError("preferences_changed_on_another_device", 409));
+  await saving;
   const patchCalls = h.request.mock.calls.filter(call => call[0] === "PATCH");
   expect(patchCalls).toHaveLength(2);
   expect(patchCalls.at(-1)?.[2]).toEqual({ updates: { [localId]: "like" }, revision: 7 });
   expect(h.data().ratings).toEqual({ [remoteId]: "dislike", [localId]: "like" });
+  expect(select.value).toBe("friends");
   expect(h.editor.dirty).toBe(false);
 });
 

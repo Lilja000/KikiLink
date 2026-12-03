@@ -239,6 +239,7 @@ import {
   bindClockTitle,
   clearClockBinding,
   clearClockTitleBinding,
+  getTimeFormatPreference,
   refreshClockText,
   setTimeFormatPreference,
 } from "../../core/time-format";
@@ -383,7 +384,7 @@ type FinderAction =
   | { kind: "player"; memberNumber: number }
   | { kind: "matching"; memberNumber: number }
   | { kind: "matching-resource"; catalog: MatchResourceKind; id: string; memberNumber: number }
-  | { kind: "activity"; index: number }
+  | { kind: "activity"; id: string }
   | { kind: "setting"; section: SettingsSection };
 
 interface FinderResult {
@@ -989,7 +990,11 @@ export class LinkChatView {
       this.#attachAudioButton.hidden = !this.#community?.messageAudio;
       if (this.#imageDialog.open && this.#imageSourceMode === "file") this.#renderLocalImageComposeState();
       this.#updateFeedBadge();
-      if (this.#activePeer !== undefined) void this.#restoreDirectHistory(this.#activePeer, this.#directSelectionIntent);
+      if (this.#activePeer !== undefined) {
+        const disabled = !this.#canSendDirect();
+        if (this.#composer.disabled !== disabled) this.#syncDirectArchive();
+        void this.#restoreDirectHistory(this.#activePeer, this.#directSelectionIntent);
+      }
       this.#updatePeopleBadges();
       if (this.#newChatDialog.open) this.#renderKnownContacts();
       if (this.#workspaceView === "roster") this.#renderRoster();
@@ -1955,7 +1960,6 @@ export class LinkChatView {
   #activePeer: number | undefined;
   #activeName = "";
   #activeNativeName = "";
-  #selectedActivityIndex = 0;
   #customActivitiesView: CustomActivitiesView | undefined;
   #selectedRosterMember: number | undefined;
   #rosterScope: RosterScope = "current";
@@ -2016,6 +2020,7 @@ export class LinkChatView {
   #musicRenderToken = 0;
   #toastTimer: ReturnType<typeof setTimeout> | undefined;
   #clockTimer: ReturnType<typeof setTimeout> | undefined;
+  #clockDay: string | undefined;
   #roomRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   #roomImageUploadToken = 0;
   #roomImageUploadController: AbortController | undefined;
@@ -2637,9 +2642,7 @@ export class LinkChatView {
         else this.#showWorkspace(next);
       }
       void this.#updateUnreadBadge(false);
-      setTimeFormatPreference(settings.ui.timeFormat);
-      refreshClockText(this.#shadow, settings.ui.timeFormat);
-      this.#scheduleClockUpdate();
+      if (settings.ui.timeFormat !== getTimeFormatPreference()) this.#scheduleClockUpdate(settings.ui.timeFormat);
       const signature = localMusicReferenceSignature(settings);
       if (signature === this.#localMusicReferenceSignature) return;
       this.#localMusicReferenceSignature = signature;
@@ -2846,13 +2849,7 @@ export class LinkChatView {
     this.#connection.title = message ?? this.#connectionText.textContent ?? "";
     this.#homeConnection.textContent = this.#connectionText.textContent;
     this.#homeConnection.dataset.state = state;
-    const canSend = this.adapter.canSendBeep();
-    this.#sendButton.disabled = !canSend || this.#directSendBusy;
-    this.#attachImageButton.disabled =
-      !canSend || this.#directSendBusy || this.#activePeer === undefined;
-    this.#composer.disabled = !canSend;
     this.#syncDirectArchive();
-    this.#updateDirectComposerLabel(canSend);
     if (this.#newChatDialog.open) this.#renderKnownContacts();
     if (this.#workspaceView === "activities") this.#renderActivitiesPage();
     if (this.#workspaceView === "roster") this.#renderRoster();
@@ -3184,10 +3181,14 @@ export class LinkChatView {
     }
   }
 
-  async refresh(): Promise<void> {
+  async refresh(restoredPeers?: ReadonlySet<number>): Promise<void> {
     if (!this.#mounted) return;
     this.#letterReader?.sync();
     this.observeRoomVisit();
+    if (this.#activePeer !== undefined && restoredPeers?.has(this.#activePeer)) {
+      await this.#renderMessages(this.#activePeer, false);
+      if (!this.#mounted) return;
+    }
     const conversations = await this.service.listConversations();
     if (!this.#mounted) return;
     this.#cacheDirectConversations(conversations);
@@ -3850,10 +3851,10 @@ export class LinkChatView {
 
   #syncPlatformNavigation(): void {
     if (!this.#platformShell) return;
-    const settings = this.settings.get();
     const route = routeForWorkspace(this.#workspaceView, { archived:this.#chatFilter==="archived", groups: this.#chatFilter === "groups" || this.#cloudChatSelected, roomView: this.#roomSubView,
       requests: this.#rosterScope === "friends" && this.#friendsView === "requests", playerScope: this.#rosterScope, playersDirectory: this.#playersDirectory });
-    this.#platformShell.sync({ route, hiddenTabs: settings.ui.hiddenTabs, activitiesEnabled: settings.linkActivities.enabled, hasCloud: Boolean(this.#cloud),
+    this.#platformShell.sync({ route, hiddenTabs: this.settings.getField("ui", "hiddenTabs"),
+      activitiesEnabled: this.settings.getField("linkActivities", "enabled"), hasCloud: Boolean(this.#cloud),
       profilePreview: this.#profileInPage && Boolean(this.#profileViewAs?.active) });
     if (!this.#panel.hidden && platformDestination(route).area === "game" && this.#roomJoinNotices.size) {
       this.#roomJoinNotices.clear();
@@ -5144,7 +5145,14 @@ export class LinkChatView {
     this.#updateCounter();
   }
 
-  #updateDirectComposerLabel(canSend = this.adapter.canSendBeep()): void {
+  #canSendDirect(): boolean {
+    const peer = this.#activePeer;
+    if (peer !== undefined && this.#cloud?.client.connected &&
+        this.#cloud.client.memberNumber === this.adapter.getOwnMemberNumber() && this.#cloudDirect?.canUse(peer)) return true;
+    return this.adapter.canSendBeep();
+  }
+
+  #updateDirectComposerLabel(canSend = this.#canSendDirect()): void {
     const label = this.#platformUi && this.#activeName ? `Message ${this.#activeName}` : "Write a Beep…";
     this.#composer.placeholder = canSend ? label : "Connecting to Bondage Club…";
     if (this.#platformUi) {
@@ -9518,12 +9526,18 @@ export class LinkChatView {
   async #confirmRemoveChat(): Promise<void> {
     const target = this.#removeChatTarget;
     if (!target) return;
+    const direct = this.#cloudDirect, owner = this.adapter.getOwnMemberNumber();
     if (target.memberNumber === this.#activePeer) this.#cancelDirectDraft(target.memberNumber);
-    try { this.#cloudDirect?.clearPending(target.memberNumber); }
-    catch { this.#toast("Could not clear local retries. Please try again.", "error"); return; }
     if (this.#directSubmission?.peerNumber === target.memberNumber) this.#directSubmission.cancelled = true;
+    try {
+      await direct?.clearPending(target.memberNumber);
+      await direct?.forgetHistory(target.memberNumber);
+    } catch {
+      this.#toast("Could not finish removing this chat. Please try again.", "error");
+      return;
+    }
+    if (direct !== this.#cloudDirect || owner !== this.adapter.getOwnMemberNumber()) return;
     this.#failedDirectSends.delete(target.memberNumber);
-    this.#cloudDirect?.forgetHistory(target.memberNumber);
     await this.service.removeConversation(target.memberNumber);
     try{this.#conversationArchive?.set({kind:"direct",peer:target.memberNumber},false);}catch{this.#toast("History was removed, but the archive preference could not be cleared.","error");}
     if (target.memberNumber === this.#activePeer) this.#resetActiveConversation();
@@ -10034,9 +10048,29 @@ export class LinkChatView {
       }
       return;
     }
-    if (destination.kind === "chat" && this.#cloudDirect?.shouldUse(destination.peerNumber)) {
-      await this.#uploadDirectImage(destination);
-      return;
+    if (destination.kind === "chat" && this.#cloudDirect) {
+      const direct = this.#cloudDirect, token = this.#imageUploadToken, owner = this.adapter.getOwnMemberNumber();
+      const privateChoice = this.#isCloudImage();
+      try {
+        const route = direct.deliveryRoute(destination.peerNumber);
+        const useCloud = typeof route === "boolean" ? route : await route;
+        if (!this.#mounted || !this.#imageDialog.open || this.#imageUploadBusy || token !== this.#imageUploadToken ||
+            direct !== this.#cloudDirect || owner !== this.adapter.getOwnMemberNumber() ||
+            this.#imageChatTarget !== destination || image !== this.#preparedLocalImage) return;
+        if (useCloud) {
+          await this.#uploadDirectImage(destination);
+          return;
+        }
+        if (privateChoice) {
+          this.#localImageError = "The upload destination changed. Review it before sending.";
+          this.#renderLocalImageComposeState();
+          return;
+        }
+      } catch {
+        this.#localImageError = "Cannot confirm where this image will be uploaded. Please retry.";
+        this.#renderLocalImageComposeState();
+        return;
+      }
     }
     const uploadSettings = this.settings.getSection("linkChat").imageUploads;
     const config = uploadSettings.enabled
@@ -10382,7 +10416,7 @@ export class LinkChatView {
 
   async #buildFinderCatalog(): Promise<FinderResult[]> {
     const settings = this.settings.get();
-    const conversations = await this.service.listConversations();
+    const conversations = await this.service.listConversations().catch(() => []);
     const unread = conversations.reduce((count, conversation) => count + conversation.unread, 0);
     const currentRoomCount = this.adapter.getRoomCharacters().length;
     const results: FinderResult[] = [
@@ -10623,9 +10657,9 @@ export class LinkChatView {
       // Finder destinations and stored conversations remain useful during native contact refreshes.
     }
 
-    settings.linkActivities.customActivities.forEach((activity, index) => {
+    for (const activity of settings.linkActivities.customActivities) {
       results.push({
-        id: `activity-${index}`,
+        id: `activity-${activity.id}`,
         kind: "activity",
         icon: "activities",
         category: "Custom Activity",
@@ -10633,9 +10667,9 @@ export class LinkChatView {
         detail: `${activity.targetGroup} · ${activity.template}`,
         keywords: `custom activity vanilla body slot ${activity.targetGroup} ${activity.image} arousal ${activity.template}`,
         priority: 72,
-        action: { kind: "activity", index },
+        action: { kind: "activity", id: activity.id },
       });
-    });
+    }
 
     for (const setting of finderSettingResults()) results.push(setting);
     if (this.#discover) results.push({
@@ -10883,7 +10917,7 @@ export class LinkChatView {
     } else if (action.kind === "player") {
       this.#openRoster(action.memberNumber);
     } else if (action.kind === "activity") {
-      this.#openActivities(action.index);
+      this.#openActivities(action.id);
     } else {
       this.#openSettings(action.section);
     }
@@ -13141,7 +13175,10 @@ export class LinkChatView {
       selectOption("60", this.#platformUi ? "60 min" : "After 1 hour"),
     );
     this.#musicSleepSelect.value = "off";
-    this.#musicSleepSelect.addEventListener("change", () => this.#setMusicSleepTimer());
+    this.#musicSleepSelect.addEventListener("change", () => {
+      this.#setMusicSleepTimer();
+      this.#renderMusicTransport();
+    });
     const nowCopy = element("div", { className: "kl-music-now-card-copy" }, this.#musicNowTitle, this.#musicNowSource);
     const nowPlaying = element(
       "section",
@@ -13241,7 +13278,10 @@ export class LinkChatView {
       this.#musicPage.dataset.musicRedesign = "true";
       this.#musicActions = new MusicLibraryActions(this.settings, {
         refresh: () => void this.#renderMusicPage(), busy: () => Boolean(this.#musicAddUploadController),
-        removed: async tracks => { if (tracks.some(t => t.id === this.#activeTrackId)) this.#stopMusic(); await this.#deleteOrphanedLocalTracks(tracks); await this.#renderMusicPage(); },
+        removed: async tracks => {
+          if (tracks.some(t => t.id === this.#activeTrackId)) this.#stopMusic();
+          await this.#renderMusicPage();
+        },
       });
       this.#musicAddDialog = new MusicDialog("Add audio"); this.#musicAddDialog.element.classList.add("kl-music-add-dialog");
       this.#musicAddDialog.body.append(add); add.querySelector("h2")?.remove();
@@ -13803,12 +13843,10 @@ export class LinkChatView {
     const playlist = activePlaylist(music.playlists, music.activePlaylistId);
     if (playlist.tracks.length === 0) return;
     if (typeof confirm === "function" && !confirm(`Remove all tracks from “${playlist.name}”?`)) return;
-    const removed = [...playlist.tracks];
-    if (this.#activeTrackId && removed.some((track) => track.id === this.#activeTrackId)) this.#stopMusic();
+    if (playlist.tracks.some(track => track.id === this.#activeTrackId)) this.#stopMusic();
     this.settings.update((draft) => {
       activePlaylist(draft.linkMusic.playlists, draft.linkMusic.activePlaylistId).tracks = [];
     });
-    await this.#deleteOrphanedLocalTracks(removed);
     await this.#renderMusicPage();
   }
 
@@ -13828,14 +13866,11 @@ export class LinkChatView {
       return;
     }
     if (typeof confirm === "function" && !confirm(`Delete playlist “${playlist.name}”?`)) return;
-    const removed = [...playlist.tracks];
-    const removedTrackIds = new Set(removed.map((track) => track.id));
-    if (this.#activeTrackId && removedTrackIds.has(this.#activeTrackId)) this.#stopMusic();
+    if (playlist.tracks.some(track => track.id === this.#activeTrackId)) this.#stopMusic();
     this.settings.update((draft) => {
       draft.linkMusic.playlists = draft.linkMusic.playlists.filter((candidate) => candidate.id !== playlist.id);
       draft.linkMusic.activePlaylistId = draft.linkMusic.playlists[0]!.id;
     });
-    await this.#deleteOrphanedLocalTracks(removed);
     await this.#renderMusicPage();
   }
 
@@ -13846,7 +13881,6 @@ export class LinkChatView {
       const playlist = activePlaylist(draft.linkMusic.playlists, draft.linkMusic.activePlaylistId);
       playlist.tracks = playlist.tracks.filter((candidate) => candidate.id !== track.id);
     });
-    await this.#deleteOrphanedLocalTracks([track]);
     await this.#renderMusicPage();
   }
 
@@ -14014,9 +14048,11 @@ export class LinkChatView {
       if (this.#musicNowSource.textContent !== status) this.#musicNowSource.textContent = status;
       const queue = this.#playbackPlaylist(settings);
       const index = track ? queue.tracks.findIndex(t => t.id === track.id) : 0;
-      const next = queue.tracks.length > 1 ? queue.tracks[(index + 1) % queue.tracks.length] : undefined;
-      const shuffled = settings.shuffle && queue.tracks.length > 1;
-      this.#musicUpNext.hidden = !next && !shuffled;
+      let next = queue.tracks[index + 1];
+      if (settings.repeatMode === "one") next = preview;
+      else if (!next && settings.repeatMode === "all") next = queue.tracks[0];
+      const shuffled = settings.repeatMode !== "one" && settings.shuffle && queue.tracks.length > 1;
+      this.#musicUpNext.hidden = this.#musicStopAfterTrack || (!next && !shuffled);
       this.#musicUpNext.querySelector("span")!.textContent = shuffled ? "Shuffle" : "Up next";
       this.#musicUpNext.querySelector("strong")!.textContent = shuffled ? queue.name : next?.title ?? "";
       this.#musicPreviousButton.disabled = this.#musicNextButton.disabled = !queue.tracks.length;
@@ -14199,11 +14235,6 @@ export class LinkChatView {
     this.musicStore.releaseStaged?.(ids);
   }
 
-  async #deleteOrphanedLocalTracks(_tracks: MusicTrack[]): Promise<void> {
-    // Playlist removal does not authorize deleting a file another tab may use.
-    // Saved device files provides explicit file removal; original bytes stay available.
-  }
-
   #setMusicSleepTimer(): void {
     this.#clearMusicSleepTimer();
     const value = this.#musicSleepSelect.value;
@@ -14279,7 +14310,7 @@ export class LinkChatView {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: track.title,
           artist: "KikiLink",
-          album: activePlaylist(music.playlists, music.activePlaylistId).name,
+          album: activePlaylist(music.playlists, this.#musicPlayingPlaylistId ?? music.activePlaylistId).name,
           artwork: [{ src: KIKILINK_EMBLEM_DATA_URL, type: "image/webp" }],
         });
       }
@@ -16001,8 +16032,10 @@ export class LinkChatView {
     try {
       return this.#mounted && !this.#panel.hidden &&
         client.connected && this.#cloud?.client === client && this.adapter.getOwnMemberNumber() === client.memberNumber &&
-        !client.isProfileBlocked(member) && this.#canMessageRosterPlayer(member) &&
-        (!(requireCloud || this.#cloudDirect?.shouldUse(member)) || this.#cloudDirect?.canUse(member) === true);
+        !client.isProfileBlocked(member) &&
+        (requireCloud || this.#cloudDirect?.shouldUse(member)
+          ? this.#cloudDirect?.canUse(member) === true
+          : this.#canMessageRosterPlayer(member));
     } catch {
       return false;
     }
@@ -16067,7 +16100,7 @@ export class LinkChatView {
     );
   }
 
-  #openActivities(activityIndex?: number): void {
+  #openActivities(activityId?: string): void {
     if (!this.settings.getField("linkActivities", "enabled")) {
       this.#openSettings("activities");
       this.#activitiesToggle.focus();
@@ -16076,14 +16109,7 @@ export class LinkChatView {
     }
 
     this.#showWorkspace("activities");
-    const activities = this.settings.getSection("linkActivities").customActivities;
-    this.#selectedActivityIndex =
-      activityIndex !== undefined && Number.isInteger(activityIndex) && activityIndex >= 0
-        ? activityIndex
-        : 0;
-    this.#customActivitiesView?.open(
-      activityIndex === undefined ? undefined : activities[this.#selectedActivityIndex]?.id,
-    );
+    this.#customActivitiesView?.open(activityId);
   }
 
   #renderActivitiesPage(): void {
@@ -16352,10 +16378,15 @@ export class LinkChatView {
       void this.#cloud?.client.refreshAddonUsers?.();
   }
 
-  #scheduleClockUpdate(): void {
+  #scheduleClockUpdate(format = getTimeFormatPreference()): void {
     this.#refreshVisibleUserCount();
     if (this.#clockTimer !== undefined) clearTimeout(this.#clockTimer);
     const now = new Date();
+    const day = now.toDateString();
+    if (format !== getTimeFormatPreference() || (this.#clockDay !== undefined && this.#clockDay !== day)) {
+      refreshClockText(this.#shadow, format);
+    }
+    this.#clockDay = day;
     if (this.#addonProfileVisible) refreshProfileClocks(this.#addonProfileBody, now.getTime());
     if (this.#workspaceView === "discover" && !this.#panel.hidden) this.#discover?.refreshUpcoming(now.getTime());
     bindClockText(this.#localClock, now.getTime());
@@ -16609,9 +16640,12 @@ export class LinkChatView {
       if (tools) tools.disabled = locked;
       if(this.#platformUi)composer.hidden=archived || paused;
     }
+    const canSend = this.#canSendDirect();
+    this.#composer.disabled = !canSend;
+    this.#updateDirectComposerLabel(canSend);
     this.#composer.readOnly=locked;this.#directArchiveNotice.hidden=!locked;
-    this.#sendButton.disabled=locked||!this.adapter.canSendBeep()||this.#directSendBusy||(this.#platformUi&&!this.#reply.hasContent);
-    this.#attachImageButton.disabled=this.#attachAudioButton.disabled=locked||!this.adapter.canSendBeep()||this.#directSendBusy||peer===undefined;
+    this.#sendButton.disabled=locked||!canSend||this.#directSendBusy||(this.#platformUi&&!this.#reply.hasContent);
+    this.#attachImageButton.disabled=this.#attachAudioButton.disabled=locked||!canSend||this.#directSendBusy||peer===undefined;
     this.#directArchiveNotice.replaceChildren();
     if (paused && !archived && !this.#directArchiveBusy && !this.#archiveReadError) {
       this.#directArchiveNotice.append(element("span", { text: "Direct chat is turned off in your settings." }),
@@ -17358,7 +17392,6 @@ export class LinkChatView {
     this.#chatAvatar.dataset.memberNumber = peerNumber.toString();
     this.#renderAvatar(this.#chatAvatar, displayName, peerNumber);
     this.#chatName.textContent = displayName;
-    this.#updateDirectComposerLabel();
     this.#chatNumber.textContent = `Member ${peerNumber}`;
     this.#messageRenderLimit = 120;
     this.#messageRenderPeer = peerNumber;
@@ -17371,21 +17404,16 @@ export class LinkChatView {
     this.#renderFailedDirectSends();
     this.#messageInteraction?.close();
     this.#includeRoom.checked = this.settings.getSection("linkChat").includeRoomByDefault;
-    this.#sendButton.disabled = !this.adapter.canSendBeep() || this.#directSendBusy;
-    this.#attachImageButton.disabled = !this.adapter.canSendBeep() || this.#directSendBusy;
-    this.#composer.disabled = !this.adapter.canSendBeep();
     this.#syncDirectArchive();
     this.#resizeComposer();
     this.#updateCounter();
     await this.#renderMessages(peerNumber);
     if (!current()) return;
+    if (!this.#directTarget) void this.#restoreDirectHistory(peerNumber, intent);
     await this.refresh();
     if (!current()) return;
     if (this.#directTarget?.peer === peerNumber) await this.#locateDirectTarget();
-    else {
-      if (!readingFromList && focusComposer && this.#shadow.activeElement === originalFocus) this.#composer.focus();
-      void this.#restoreDirectHistory(peerNumber, intent);
-    }
+    else if (!readingFromList && focusComposer && this.#shadow.activeElement === originalFocus) this.#composer.focus();
   }
 
   #invalidateDirectTarget(): void {
@@ -17486,8 +17514,8 @@ export class LinkChatView {
       return;
     }
     const intent = this.#directSelectionIntent;
-    const previousTop = this.#messages.scrollTop;
-    const messages = await this.service.getMessages(peerNumber, this.#messageRenderLimit + 1);
+    const requestedTop = this.#messages.scrollTop;
+    const { messages, savedPreview } = await this.service.getThreadPage(peerNumber, this.#messageRenderLimit + 1);
     if (this.#directTarget || this.#activePeer !== peerNumber || intent !== this.#directSelectionIntent) return;
     const cloudHistory = this.#cloudDirect?.historyState(peerNumber);
     const hasOlder = messages.length > this.#messageRenderLimit || !!cloudHistory?.available && (!cloudHistory.loaded || cloudHistory.hasOlder || !!cloudHistory.error);
@@ -17495,13 +17523,15 @@ export class LinkChatView {
     this.#messageRenderPeer = peerNumber;
     this.#renderedMessageIds.clear();
     if (visibleMessages.length === 0) {
-      this.#messages.replaceChildren(
-        this.#platformUi
-          ? element("div", { className: "kl-chat-list-empty kl-empty-copy" }, element("h3", {
-              text: this.#directArchived(peerNumber) ? "No messages here" : "Start with a hello",
-            }))
-          : element("div", { className: "kl-empty-copy", text: "No Beeps here yet. Send the first one." }),
-      );
+      const empty = element("div", { className: "kl-chat-list-empty kl-empty-copy" });
+      if (savedPreview && !this.#directMemberBlocked(peerNumber)) {
+        empty.append(element("h3", { text: "Last saved preview" }), element("p", { text: messagePreview(savedPreview) }));
+      } else if (hasOlder || savedPreview) {
+        empty.textContent = "No messages loaded on this device.";
+      } else if (this.#platformUi) {
+        empty.append(element("h3", { text: this.#directArchived(peerNumber) ? "No messages here" : "Start with a hello" }));
+      } else empty.textContent = "No Beeps here yet. Send the first one.";
+      this.#messages.replaceChildren(empty);
       if (hasOlder) this.#messages.prepend(this.#olderMessagesControl(peerNumber));
       return;
     }
@@ -17523,10 +17553,11 @@ export class LinkChatView {
         ),
       );
     }
+    const previousTop = this.#messages.scrollTop;
     this.#messages.replaceChildren(fragment);
     syncDateSeparators(this.#messages, "[data-message-time]", this.#platformUi ? "compact" : "full");
     this.#syncMessageGrouping();
-    this.#messages.scrollTop = scrollToBottom ? this.#messages.scrollHeight : previousTop;
+    this.#messages.scrollTop = scrollToBottom && previousTop === requestedTop ? this.#messages.scrollHeight : previousTop;
     if (this.isActiveConversation(peerNumber)) await this.service.markRead(peerNumber);
   }
 
@@ -17537,9 +17568,6 @@ export class LinkChatView {
     this.#loadingOlderMessages = true;
     this.#messages.setAttribute("aria-busy", "true");
     this.#updateHistoryControl(peerNumber);
-    const previousHeight = this.#messages.scrollHeight, previousTop = this.#messages.scrollTop;
-    const anchor = this.#messages.querySelector<HTMLElement>(".kl-message-row");
-    const anchorTop = anchor?.getBoundingClientRect().top;
     try {
       const nextLimit = this.#messageRenderLimit + 120;
       let messages = await this.service.getMessages(peerNumber, nextLimit + 1);
@@ -17551,26 +17579,46 @@ export class LinkChatView {
         messages = await this.service.getMessages(peerNumber, nextLimit + 1);
       }
       if (!current()) return;
+      if (!messages.length) {
+        await this.#renderMessages(peerNumber, false);
+        return;
+      }
       const after = this.#cloudDirect?.historyState(peerNumber);
       const hasOlder = messages.length > nextLimit || !!after?.available && (!after.loaded || after.hasOlder || !!after.error);
       const visibleMessages = messages.slice(-nextLimit);
       const rows = new Map([...this.#messages.querySelectorAll<HTMLElement>(".kl-message-row[data-message-id]")].map(row => [row.dataset.messageId, row]));
-      const fragment = document.createDocumentFragment();
-      if (hasOlder) fragment.append(this.#olderMessagesControl(peerNumber));
+      const children: Node[] = [];
+      if (hasOlder) children.push(this.#olderMessagesControl(peerNumber));
+      // Measure after the request: the reader can keep scrolling while history loads.
+      const viewportTop = this.#messages.getBoundingClientRect().top;
+      let anchor: HTMLElement | undefined;
+      let anchorTop = 0;
+      const previousTop = this.#messages.scrollTop;
+      const previousHeight = this.#messages.scrollHeight;
       this.#renderedMessageIds.clear();
-      for (const message of visibleMessages) {
-        this.#renderedMessageIds.add(message.id);
-        const row = rows.get(message.id);
-        if (row) this.#patchMessageMetadata(message);
-        fragment.append(row ?? this.#messageNode(message));
+      for (const message of visibleMessages) this.#renderedMessageIds.add(message.id);
+      for (const row of rows.values()) {
+        if (!this.#renderedMessageIds.has(row.dataset.messageId!)) continue;
+        const bounds = row.getBoundingClientRect();
+        if (bounds.bottom > viewportTop) { anchor = row; anchorTop = bounds.top; break; }
       }
-      this.#messages.replaceChildren(fragment);
+      for (const message of visibleMessages) {
+        const row = rows.get(message.id);
+        if (row) {
+          const divider = row.previousElementSibling;
+          if (divider?.classList.contains("kl-date-separator")) children.push(divider);
+          this.#patchMessageMetadata(message, row);
+        }
+        children.push(row ?? this.#messageNode(message));
+      }
+      reconcileChildren(this.#messages, children);
       this.#messageRenderLimit = nextLimit;
       syncDateSeparators(this.#messages, "[data-message-time]", this.#platformUi ? "compact" : "full");
       this.#syncMessageGrouping();
-      this.#messages.scrollTop = anchor?.isConnected && anchorTop !== undefined
-        ? previousTop + anchor.getBoundingClientRect().top - anchorTop
-        : previousTop + this.#messages.scrollHeight - previousHeight;
+      if (anchor) {
+        const offset = anchor.getBoundingClientRect().top - anchorTop;
+        if (offset) this.#messages.scrollTop += offset;
+      } else this.#messages.scrollTop = previousTop + this.#messages.scrollHeight - previousHeight;
     } catch {
       if (current()) this.#updateHistoryControl(peerNumber);
     } finally {
@@ -17596,7 +17644,7 @@ export class LinkChatView {
   }
 
   #directMemberBlocked(peer: number): boolean {
-    try { return !!this.#community?.client.isProfileBlocked(peer) || this.adapter.getPlayerRelationships(peer).some(kind => kind === "blacklist" || kind === "ghosted"); }
+    try { return !!this.#community?.client.isProfileBlocked?.(peer) || !!this.adapter.getPlayerRelationships?.(peer).some(kind => kind === "blacklist" || kind === "ghosted"); }
     catch { return true; }
   }
 
@@ -17808,19 +17856,20 @@ export class LinkChatView {
     return row;
   }
 
-  #patchMessageMetadata(message: LinkMessage): boolean {
+  #patchMessageMetadata(message: LinkMessage, existingRow?: HTMLElement): boolean {
     if (this.#messageRenderPeer !== message.peerNumber) return false;
-    const row = [...this.#messages.querySelectorAll<HTMLElement>(".kl-message-row[data-message-id]")]
+    const row = existingRow ?? [...this.#messages.querySelectorAll<HTMLElement>(".kl-message-row[data-message-id]")]
       .find(candidate => candidate.dataset.messageId === message.id);
     if (!row) return false;
     const bubble = row.querySelector<HTMLElement>(".kl-message-bubble");
     if (message.cloudId && bubble) this.#directReactions?.attach(message.cloudId, bubble);
     const time = row.querySelector<HTMLElement>(".kl-message-time");
-    if (time) bindClockText(time, message.sentAt);
+    if (time && time.dataset.klClockAt !== String(message.sentAt)) bindClockText(time, message.sentAt);
     const indicator = row.querySelector<HTMLElement>(".kl-message-receipt");
-    if (indicator) updateMessageReceipt(
+    const state = directReceiptState(message.delivery);
+    if (indicator && indicator.dataset.state !== (state ?? "pending")) updateMessageReceipt(
       indicator,
-      directReceiptState(message.delivery),
+      state,
       "Read by recipient",
       "Delivered to recipient",
     );
@@ -17861,12 +17910,10 @@ export class LinkChatView {
     const shouldFollowMessage = message.direction === "outgoing" || nearBottom;
     const previousScrollTop = this.#messages.scrollTop;
     this.#messages.querySelector(".kl-empty-copy")?.remove();
-    const previous = this.#messages.querySelector<HTMLElement>(".kl-message-row:last-child");
     const row = this.#messageNode(message);
-    if (previous?.dataset.direction === message.direction) {
-      previous.dataset.group = previous.dataset.group === "single" ? "start" : "middle";
-      row.dataset.group = "end";
-    }
+    const regroup: HTMLElement[] = [row];
+    const previous = this.#messages.lastElementChild;
+    if (previous instanceof HTMLElement && previous.classList.contains("kl-message-row")) regroup.push(previous);
     this.#messages.append(row);
     this.#renderedMessageIds.add(message.id);
 
@@ -17879,7 +17926,8 @@ export class LinkChatView {
         const heightBeforeRemoval = this.#messages.scrollHeight;
         if (oldest.dataset.messageId) this.#renderedMessageIds.delete(oldest.dataset.messageId);
         oldest.remove();
-        this.#repairFirstMessageGrouping();
+        const first = this.#messages.querySelector<HTMLElement>(".kl-message-row");
+        if (first) regroup.push(first);
         if (!shouldFollowMessage) {
           const removedHeight = Math.max(0, heightBeforeRemoval - this.#messages.scrollHeight);
           this.#messages.scrollTop = Math.max(0, previousScrollTop - removedHeight);
@@ -17887,32 +17935,33 @@ export class LinkChatView {
       }
     }
     syncDateSeparators(this.#messages, "[data-message-time]", this.#platformUi ? "compact" : "full");
-    this.#syncMessageGrouping();
+    this.#syncMessageGrouping(regroup);
     if (shouldFollowMessage) this.#messages.scrollTop = this.#messages.scrollHeight;
     this.#observeDirectRead();
   }
 
-  #syncMessageGrouping(): void {
-    const rows = [...this.#messages.querySelectorAll<HTMLElement>(".kl-message-row")];
-    for (const [index, row] of rows.entries()) {
-      const grouped = (other: HTMLElement | undefined): string | undefined => {
-        if (!other || other.dataset.day !== row.dataset.day) return undefined;
+  #syncMessageGrouping(rows: Iterable<HTMLElement> = this.#messages.querySelectorAll<HTMLElement>(".kl-message-row")): void {
+    for (const row of rows) {
+      const grouped = (other: Element | null, later: Element | null): string | undefined => {
+        if (!(other instanceof HTMLElement) || other.dataset.day !== row.dataset.day) return undefined;
         if (this.#platformUi && (
-          (other === rows[index - 1] ? row : other).dataset.hasReply ||
+          later?.hasAttribute("data-has-reply") ||
           Math.abs(Number(other.dataset.messageTime) - Number(row.dataset.messageTime)) >= 300_000
         )) return undefined;
         return other.dataset.direction;
       };
-      row.dataset.group = messageGroupPosition(
-        grouped(rows[index - 1]),
+      const group = messageGroupPosition(
+        grouped(row.previousElementSibling, row),
         row.dataset.direction,
-        grouped(rows[index + 1]),
+        grouped(row.nextElementSibling, row.nextElementSibling),
       );
-      if (this.#platformUi && (row.dataset.group === "start" || row.dataset.group === "single")) {
+      if (row.dataset.group !== group) row.dataset.group = group;
+      if (this.#platformUi && (group === "start" || group === "single")) {
         const cell = row.querySelector(".kl-chat-message-avatar-cell:empty");
+        if (!cell) continue;
         const name = row.querySelector(".kl-chat-message-author")?.textContent;
         const member = row.dataset.direction === "outgoing" ? this.adapter.getOwnMemberNumber() : this.#activePeer;
-        if (cell && name && member !== undefined) {
+        if (name && member !== undefined) {
           const button = element("button", {
             type: "button", className: "kl-chat-message-avatar-button", ariaLabel: `Open profile for ${name}`,
             onClick: () => void this.#openAddonProfile(member, name, button),
@@ -17923,17 +17972,6 @@ export class LinkChatView {
     }
   }
 
-  #repairFirstMessageGrouping(): void {
-    const first = this.#messages.querySelector<HTMLElement>(".kl-message-row");
-    if (!first) return;
-    const next = first.nextElementSibling;
-    first.dataset.group =
-      next instanceof HTMLElement &&
-      next.classList.contains("kl-message-row") &&
-      next.dataset.direction === first.dataset.direction
-        ? "start"
-        : "single";
-  }
 
   async #send(): Promise<void> {
     const message = this.#reply.value.trim();
@@ -18019,18 +18057,32 @@ export class LinkChatView {
     this.#renderFailedDirectSends();
     this.#sendButton.disabled = true;
     this.#attachImageButton.disabled = true;
+    const direct = this.#cloudDirect, owner = this.adapter.getOwnMemberNumber();
     let sent = false;
     try {
+      if (this.#directMemberBlocked(peerNumber)) throw new Error("Messaging is unavailable for this person.");
+      let unregistered = false;
       const knownRecipient = this.#community?.relationships.get(peerNumber);
-      if (this.#community?.supported && (!knownRecipient ||
-          knownRecipient.directMessages && !knownRecipient.canMessage && knownRecipient.canMessageMatch !== true)) {
-        try { await this.#community.get(peerNumber); } catch (error) {
+      if (peerNumber !== owner && this.#community?.supported && !(knownRecipient?.directMessages &&
+          (knownRecipient.canMessage || knownRecipient.canMessageMatch === true))) {
+        try {
+          const current = await this.#community.get(peerNumber, { independent: true });
+          if (current?.memberNumber !== peerNumber) throw new Error("Relationship changed.");
+        } catch (error) {
           if (!(error instanceof CloudError && error.status === 404)) throw new Error("Cannot confirm the delivery route. Your draft is kept; retry when connected.");
+          // Relationships hide blocked, disabled and unregistered accounts behind the same 404.
+          // The profile endpoint issues a default only for a visible, eligible native recipient.
+          const profile = await this.#community.client.profile(peerNumber, true, { independent: true }).catch(() => undefined);
+          if (profile?.memberNumber !== peerNumber || profile.isDefault !== true) throw new Error("Messaging is unavailable for this person.");
+          unregistered = true;
         }
       }
-      if (submission?.cancelled) return false;
+      if (!this.#mounted || submission?.cancelled || direct !== this.#cloudDirect || owner !== this.adapter.getOwnMemberNumber()) return false;
+      const route = direct?.deliveryRoute(peerNumber, unregistered) ?? false;
+      const cloud = typeof route === "boolean" ? route : await route;
+      if (!this.#mounted || submission?.cancelled || direct !== this.#cloudDirect || owner !== this.adapter.getOwnMemberNumber()) return false;
       if (!this.#directSendingEnabled) throw new Error("Direct chat is turned off in your settings.");
-      const cloud = this.#cloudDirect?.shouldUse(peerNumber);
+      if (this.#directMemberBlocked(peerNumber)) throw new Error("Messaging is unavailable for this person.");
       let storedMessage: LinkMessage;
       if (mediaIds?.length && !cloud) throw new Error("Private image delivery is unavailable for this conversation.");
       if (cloud) {
@@ -18064,10 +18116,6 @@ export class LinkChatView {
       if (this.#directSubmission === submission) this.#directSubmission = undefined;
       this.#directSendBusy = false;
       this.#renderFailedDirectSends();
-      const canSend = this.adapter.canSendBeep();
-      this.#sendButton.disabled = !canSend;
-      this.#attachImageButton.disabled = !canSend || this.#activePeer === undefined;
-      this.#composer.disabled = !canSend || this.#activePeer === undefined;
       this.#syncDirectArchive();
     }
   }
@@ -20383,9 +20431,17 @@ export class LinkChatView {
 
   async #clearHistory(mode: "messages" | "all" = "all"): Promise<void> {
     if (mode === "all" && !window.confirm("Clear all KikiLink direct and group chats, messages, drafts, and local delivery retries? Messages already accepted by Cloud may still arrive.")) return;
-    try { this.#cloudDirect?.clearPending(); this.#cloudDirect?.forgetHistory(); this.#cloud?.inbox.presentation.clear(); }
-    catch { this.#toast("Could not clear local chat data. Please retry.", "error"); return; }
+    const direct = this.#cloudDirect, owner = this.adapter.getOwnMemberNumber();
     if (this.#directSubmission) this.#directSubmission.cancelled = true;
+    try {
+      await direct?.clearPending();
+      await direct?.forgetHistory();
+      if (direct !== this.#cloudDirect || owner !== this.adapter.getOwnMemberNumber()) return;
+      this.#cloud?.inbox.presentation.clear();
+    } catch {
+      this.#toast("Could not clear local chat data. Please retry.", "error");
+      return;
+    }
     this.#failedDirectSends.clear();
     const [directResult, groupResult] = await Promise.allSettled([
       this.service.clearHistory(),

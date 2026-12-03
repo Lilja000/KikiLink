@@ -3,11 +3,7 @@ import type {
   BCAdapter,
   BCCustomActivityIntegration,
 } from "../../bc/adapter";
-import type {
-  CustomActivityDefinition,
-  RoomActivity,
-  RoomCharacter,
-} from "../../core/types";
+import type { CustomActivityDefinition } from "../../core/types";
 import type { SettingsStore } from "../../core/settings";
 import { BLOSSOM_ICON_DATA_URL } from "../link-chat/blossom";
 import { activityCapabilities, currentPlayer, hiddenActivityChoice, type ActivityCapabilities } from "./activity-capabilities";
@@ -322,28 +318,6 @@ export class LinkActivitiesService implements BCCustomActivityIntegration {
       existing.add(runtimeName);
     }
     return result;
-  }
-
-  getTargets(): RoomCharacter[] {
-    return this.adapter.getRoomCharacters();
-  }
-
-  preview(activity: RoomActivity, target: RoomCharacter): string {
-    return expandActivityTemplate(activity.template, {
-      sourceName: this.adapter.getOwnName(),
-      target,
-    });
-  }
-
-  perform(activity: RoomActivity, target: RoomCharacter): string {
-    const liveTarget = this.getTargets().find(
-      (candidate) => candidate.memberNumber === target.memberNumber,
-    );
-    if (!liveTarget) throw new Error(`${target.memberName} is no longer in this room`);
-
-    const content = this.preview(activity, liveTarget);
-    this.adapter.sendRoomEmote(content);
-    return content;
   }
 
   getBodySlots(): ActivityBodySlot[] {
@@ -896,22 +870,6 @@ export function expandCustomActivityTemplate(
       /\{\s*(target's\s+gender|target's|their|they|them|source|me|target|member)\s*\}/giu,
       (token, key: string) => values[key.toLocaleLowerCase().replace(/\s+/gu, " ")] ?? token,
     );
-}
-
-export function expandActivityTemplate(
-  template: string,
-  context: { sourceName: string; target: RoomCharacter },
-): string {
-  const values: Record<string, string> = {
-    source: context.sourceName,
-    me: context.sourceName,
-    target: context.target.memberName,
-    member: context.target.memberNumber.toString(),
-  };
-  return template.trim().replace(
-    /\{\s*(source|me|target|member)\s*\}/giu,
-    (token, key: string) => values[key.toLocaleLowerCase()] ?? token,
-  );
 }
 
 function parseActivityMeta(message: BCChatRoomMessage): ActivityMeta | undefined {

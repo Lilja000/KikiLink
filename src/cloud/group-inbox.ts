@@ -1,5 +1,5 @@
 import { pageAction } from '../modules/platform-shell/page-action';
-import { GroupMessagePresentation } from './group-message-presentation';
+import { groupAttachmentSummary, GroupMessagePresentation } from './group-message-presentation';
 import { ScopedTimedMutes } from './scoped-timed-mutes';
 import { conversationMuted } from '../modules/link-chat/conversation-mute';
 import {ConversationArchive, type ArchiveTarget, type ArchivedGroupDraft} from '../modules/link-chat/conversation-archive';
@@ -35,7 +35,7 @@ interface GroupInvitationReviewOptions {
   inviter?: string;
   details?: { icon: HTMLElement; count: HTMLElement; roster: HTMLElement };
 }
-export interface GroupHistoryAccess {readonly generation?:string|undefined;readonly mutationSource?:GroupMutationSource;readonly managementSource?:GroupManagementSource;current():boolean;request<T>(method:string,path:string,body?:unknown):Promise<T>}
+export interface GroupHistoryAccess {readonly generation?:string|undefined;readonly mutationSource?:GroupMutationSource;readonly managementSource?:GroupManagementSource;current():boolean;pendingVerification?():Promise<unknown>|undefined;request<T>(method:string,path:string,body?:unknown):Promise<T>}
 
 /** Account-local read cursors; message contents stay in memory, bounded to 40 per group. */
 export class CloudGroupInbox {
@@ -173,7 +173,12 @@ export class CloudGroupInbox {
   }
   async historyAccess():Promise<GroupHistoryAccess> {
     const epoch=await this.#prepareRecovery(true);
-    return {generation:this.#state.generation,mutationSource:Object.freeze({...this.#mutationSource}),managementSource:this.managementSource,current:()=>{try{this.#check(epoch);return this.#ready;}catch{return false;}},request:<T>(method:string,path:string,body?:unknown)=>this.#request<T>(method,path,body,epoch)};
+    return {
+      generation:this.#state.generation, mutationSource:Object.freeze({...this.#mutationSource}), managementSource:this.managementSource,
+      current:()=>{try{this.#check(epoch);return this.#ready;}catch{return false;}},
+      pendingVerification:()=>{try{this.#check(epoch);return this.#recoveryTask;}catch{return undefined;}},
+      request:<T>(method:string,path:string,body?:unknown)=>this.#request<T>(method,path,body,epoch),
+    };
   }
   #canObserve():boolean{return !this.#closed&&(this.#ready||!this.client.connected)&&this.client.memberNumber===this.#owner&&this.client.origin===this.#origin&&this.#state.current()&&(!this.#state.hasCheckpoint||this.#state.bound);}
   #saveBound():boolean {
@@ -469,7 +474,9 @@ export class CloudGroupInbox {
   draft(id: string, text: string): void { if (text) this.#drafts.set(id, text); else this.#drafts.delete(id); this.render(); }
   observe(id: string, items: CloudMessage[], read = false): void {
     if (!this.client.connected || !this.#canObserve()) return;
-    const before = this.#previews.get(id)?.items ?? [];
+    const cached = this.#previews.get(id);
+    if (cached && !items.length) { cached.at = Date.now(); return; }
+    const before = cached?.items ?? [];
     const merged = new Map(before.map(m => [m.id, m]));
     for (const message of items) merged.set(message.id, message);
     const messages = [...merged.values()].sort((a, b) => a.sequence - b.sequence).slice(-40);
@@ -495,7 +502,8 @@ export class CloudGroupInbox {
         }
       }
     }
-    if (read && items.length) this.markRead(id, Math.max(...items.map(m => m.sequence)));
+    const cursor = read && items.length ? Math.max(...items.map(m => m.sequence)) : 0;
+    if (cursor > (this.#reads.get(id) ?? 0)) this.markRead(id, cursor);
     else { this.render(); this.options.changed(); }
   }
   #readUpdates = new Map<string, number>();
@@ -527,19 +535,16 @@ export class CloudGroupInbox {
     this.#readTask = task; return task;
   }
   markRead(id: string, sequence: number, batch = false): void {
-    if(!this.#canObserve()||!Number.isSafeInteger(sequence)||sequence<0)return;
-    if (sequence > (this.#reads.get(id) ?? 0)) {
-      this.#reads.set(id, sequence);
-      const group = this.groups.find(g => g.id === id);
-      if (group?.readCursor !== undefined) {
-        if (sequence >= (group.lastIncomingSequence ?? 0)) { group.unreadMessages = 0; group.unreadBySender = []; }
-        group.readCursor = Math.max(group.readCursor, sequence);
-        this.#queueRead(id, sequence);
-      }
-      while (this.#reads.size > 100) this.#reads.delete(this.#reads.keys().next().value!);
-      if (!batch) this.#saveReads();
+    if (!this.#canObserve() || !Number.isSafeInteger(sequence) || sequence <= (this.#reads.get(id) ?? 0)) return;
+    this.#reads.set(id, sequence);
+    const group = this.groups.find(g => g.id === id);
+    if (group?.readCursor !== undefined) {
+      if (sequence >= (group.lastIncomingSequence ?? 0)) { group.unreadMessages = 0; group.unreadBySender = []; }
+      group.readCursor = Math.max(group.readCursor, sequence);
+      this.#queueRead(id, sequence);
     }
-    if (!batch) { this.render(); this.options.changed(); }
+    while (this.#reads.size > 100) this.#reads.delete(this.#reads.keys().next().value!);
+    if (!batch) { this.#saveReads(); this.render(); this.options.changed(); }
   }
   #saveReads(): void { if(this.#saveBound())return;try { this.storage.setItem(this.#storageKey, JSON.stringify(Object.fromEntries(this.#reads))); } catch { /* Session read state still works. */ } }
   refresh(force = false): Promise<void> {
@@ -646,9 +651,14 @@ export class CloudGroupInbox {
       if (query && ![group.title, latest?.text ?? "", ...group.members.map(m => String(m.memberNumber))].some(v => v.normalize("NFKC").toLocaleLowerCase().includes(query))) continue;
       if (++matches > this.#limit) continue;
       let saved:ArchivedGroupDraft|undefined;try{saved=this.archive.draft(this.#savedArchiveTarget(group));}catch{}
-      const draft = this.#drafts.get(group.id)??(saved?.text||(saved?.audioIds?.length?"Audio":saved?.mediaIds?.length?"Image":""));
+      const draft = this.#drafts.get(group.id) ?? (saved && (saved.text || groupAttachmentSummary(saved)));
       const unread = this.hasUnread(group.id) ? (this.options.platformPreview ? Math.max(1, this.unreadCount(group.id)) : 1) : 0;
-      const preview = draft ? `Draft · ${draft}` : latest ? `${latest.sender === this.client.memberNumber ? "You: " : ""}${latest.text ?? "Message removed"}${latest.audioIds?.length ? `${latest.text ? " · " : ""}Audio` : ""}${latest.mediaIds?.length ? `${latest.text ? " · " : ""}${latest.mediaIds.length === 1 ? "Image" : `${latest.mediaIds.length} images`}` : ""}` : this.#previews.has(group.id) ? "No messages yet" : "Open to read messages";
+      let preview = this.#previews.has(group.id) ? "No messages yet" : "Open to read messages";
+      if (draft) preview = `Draft · ${draft}`;
+      else if (latest) {
+        const content = latest.text === null ? "Message removed" : [latest.text, groupAttachmentSummary(latest)].filter(Boolean).join(" · ");
+        preview = latest.sender === this.client.memberNumber ? `You: ${content}` : content;
+      }
       const pinned = this.isPinned(group.id), muted = this.isMuted(group.id);
       const badgeCount = this.#showUnreadBadges && (!this.options.platformPreview || !muted) ? unread : 0;
       const until = muted && this.options.platformPreview ? this.muteUntil(this.muteScope(group)) : 0;

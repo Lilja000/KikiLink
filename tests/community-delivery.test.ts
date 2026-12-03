@@ -12,6 +12,11 @@ import { MemoryKeyValueStorage, SettingsStore } from "../src/core/settings";
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const dispose of cleanup.splice(0)) dispose(); vi.useRealTimers(); });
 
+function sendReceipt(input: unknown, fields: { id?: string; sequence?: number; state?: string; recipient?: number } = {}) {
+  const { clientMessageId, createdAt } = input as { clientMessageId: string; createdAt: number };
+  return { id: crypto.randomUUID(), sequence: 1, state: "sent", sender: 101, recipient: 202, clientMessageId, createdAt, ...fields };
+}
+
 function setup(storage = new MemoryKeyValueStorage(), memberNumber = 101) {
   const repository = new MemoryChatRepository(), settings = new SettingsStore(storage), chat = new ChatService(repository, settings);
   const request = vi.fn(async (_method: string, path: string, _input?: unknown): Promise<unknown> => {
@@ -27,8 +32,52 @@ function setup(storage = new MemoryKeyValueStorage(), memberNumber = 101) {
   cleanup.push(() => direct.destroy());
   return { repository, settings, chat, request, community, options, direct, storage, hint: (kind: string) => eventListener(kind) };
 }
+it("keeps a queued private route within its Cloud origin and base path", async () => {
+  const h = setup();
+  (h.community.client as unknown as { connected: boolean }).connected = false;
+  h.direct.destroy();
+  const open = (origin: string) => {
+    const instance = new CloudDirect({ ...h.community, client: { ...h.community.client, origin } } as CommunityService, h.chat, h.storage, h.options);
+    cleanup.push(() => instance.destroy());
+    return instance;
+  };
+  const source = "https://cloud.example.test/first";
+  const first = open(source);
+  await first.send(202, "Friend", "Only for this Cloud");
+  h.community.relationships.clear();
+  expect(await open(source).deliveryRoute(202)).toBe(true);
+  expect(await open("https://cloud.example.test/second").deliveryRoute(202)).toBe(false);
+  expect(await open("https://different.example.test/first").deliveryRoute(202)).toBe(false);
+  expect(await open("https://vps-18734a9e.vps.ovh.net").deliveryRoute(202)).toBe(false);
+});
+
+it("rechecks a former Cloud peer against the independent BC friendship without downgrading an outstanding send", async () => {
+  const { direct, community, request, options } = setup();
+  community.adapter.isKnownFriend = () => true;
+  const receipt = crypto.randomUUID();
+  let delivered = false;
+  request.mockImplementation(async (method, path, input) => {
+    if (method === "POST" && path.endsWith("/messages")) return sendReceipt(input, { id: receipt });
+    if (path.includes("/receipts") && delivered) return { items: [{ messageId: receipt, recipient: 202, state: "delivered" }], cursor: 1, nextCursor: null };
+    return { items: [], cursor: 0, nextCursor: null };
+  });
+  await direct.send(202, "Friend", "Cloud message");
+  await vi.waitFor(() => expect(options.changed).toHaveBeenCalledWith(202, expect.objectContaining({ delivery: "sent" })));
+  const relation = community.relationships.get(202)!;
+  Object.assign(relation, { state: "none", canMessage: false, directMessages: false });
+  expect(await direct.deliveryRoute(202)).toBe(true);
+  delivered = true;
+  await direct.sync();
+  expect(await direct.deliveryRoute(202)).toBe(false);
+  relation.directMessages = true;
+  expect(await direct.deliveryRoute(202)).toBe(true);
+  community.relationships.clear();
+  expect(await direct.deliveryRoute(202)).toBe(true);
+  expect(await direct.deliveryRoute(202, true)).toBe(false);
+});
+
 it("keeps Cloud acceptance unchecked and shows checks only for recipient delivery and Read", async () => {
-  const h = setup(); let input: { clientMessageId: string } | undefined;
+  const h = setup(), serverId = crypto.randomUUID(); let input: { clientMessageId: string } | undefined;
   h.request.mockImplementation(async (method, path, body) => {
     if (method === "POST" && path.endsWith("/messages")) { input = body as typeof input; throw new CloudError("network_unavailable"); }
     return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
@@ -42,9 +91,9 @@ it("keeps Cloud acceptance unchecked and shows checks only for recipient deliver
   h.direct.destroy();
   let receipt: "none" | "delivered" | "read" = "none";
   h.request.mockImplementation(async (method, path, body) => {
-    if (method === "POST" && path.endsWith("/messages")) { expect((body as typeof input)?.clientMessageId).toBe(input?.clientMessageId); return { id: "saved", sequence: 1, state: "sent" }; }
+    if (method === "POST" && path.endsWith("/messages")) { expect((body as typeof input)?.clientMessageId).toBe(input?.clientMessageId); return sendReceipt(body, { id: serverId }); }
     if (path.includes("/receipts")) return {
-      items: receipt === "none" ? [] : [{ messageId: "saved", recipient: 202, state: receipt }],
+      items: receipt === "none" ? [] : [{ messageId: serverId, recipient: 202, state: receipt }],
       cursor: receipt === "none" ? 0 : receipt === "delivered" ? 1 : 2,
       nextCursor: null,
     };
@@ -94,10 +143,10 @@ it.each([
   vi.useFakeTimers();
   const h = setup(); let attempts = 0;
   Object.defineProperty(h.community.client, "retryDelay", { get: () => cooldown });
-  h.request.mockImplementation(async (method, path) => {
+  h.request.mockImplementation(async (method, path, body) => {
     if (method === "POST" && path.endsWith("/messages")) {
       if (++attempts === 1) throw new CloudError("temporarily_unavailable", status, retryAfterMs);
-      return { id: "accepted-once", sequence: 1, state: "sent" };
+      return sendReceipt(body);
     }
     return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
   });
@@ -147,7 +196,7 @@ it("resumes a pending Direct send after its access token is rejected without cha
     else if (path === "/v1/direct/202/messages") {
       posts.push(JSON.parse(String(init!.body)));
       if (posts.length === 1) return new Response(JSON.stringify({ error: "session_expired" }), { status: 401 });
-      body = { id: "after-renewal", sequence: 1, state: "sent" };
+      body = sendReceipt(posts.at(-1));
     } else body = path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
     return new Response(JSON.stringify(body));
   });
@@ -191,8 +240,8 @@ it("removes a queue entry if local capture fails before network transmission", a
 it("does not reject an accepted Direct send when its view observer throws", async () => {
   const h = setup();
   h.options.changed.mockImplementation(() => { throw new Error("view unavailable"); });
-  h.request.mockImplementation(async (method, path) => method === "POST" && path.endsWith("/messages")
-    ? { id: "accepted-despite-view", sequence: 1, state: "sent" }
+  h.request.mockImplementation(async (method, path, body) => method === "POST" && path.endsWith("/messages")
+    ? sendReceipt(body)
     : path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null });
   const message = await h.direct.send(202, "Friend", "Accept exactly once");
   await h.direct.sync();
@@ -202,6 +251,86 @@ it("does not reject an accepted Direct send when its view observer throws", asyn
   expect(posts).toHaveLength(1);
   expect(posts[0]![2]).toMatchObject({ clientMessageId: message.clientMessageId });
 });
+it("keeps the draft unsent when storage silently drops the initial queue write", async () => {
+  const h = setup();
+  vi.spyOn(h.storage, "setItem").mockImplementationOnce(() => {});
+  await expect(h.direct.send(202, "Friend", "Persist before sending")).rejects.toThrow("has not been sent");
+  expect(h.request).not.toHaveBeenCalled();
+  expect(await h.chat.getMessages(202)).toEqual([]);
+});
+
+it("recovers an existing queue after a transient device read failure during startup", async () => {
+  const h = setup();
+  (h.community.client as unknown as { connected: boolean }).connected = false;
+  const first = await h.direct.send(202, "Friend", "Previous unsent message");
+  h.direct.destroy();
+  let readable = false;
+  const read = h.storage.getItem.bind(h.storage);
+  vi.spyOn(h.storage, "getItem").mockImplementation(key => readable ? read(key) : null);
+  vi.spyOn(h.storage, "getItemResult").mockImplementation(key => readable ? { ok: true, value: read(key) } : { ok: false });
+  const reopened = new CloudDirect(h.community, h.chat, h.storage, h.options);
+  cleanup.push(() => reopened.destroy());
+  readable = true;
+  const second = await reopened.send(202, "Friend", "Next unsent message");
+  const saved = JSON.parse(read("kikilink:cloud:direct-queue:101:v1")!);
+  expect(saved.outgoing.map((row: { localId: string }) => row.localId)).toEqual([first.id, second.id]);
+});
+
+it("uses the persisted identity when a storage write reports failure after committing", async () => {
+  const h = setup();
+  const save = h.storage.setItem.bind(h.storage);
+  vi.spyOn(h.storage, "setItem").mockImplementationOnce((key, value) => {
+    save(key, value);
+    throw new Error("storage bookkeeping failed after commit");
+  });
+  h.request.mockImplementation(async (_method, path, input) => path.endsWith("/messages") ? sendReceipt(input) : { items: [], cursor: 0, nextCursor: null });
+  const message = await h.direct.send(202, "Friend", "Persisted before error");
+  await h.direct.sync();
+  expect(h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"))).toHaveLength(1);
+  expect(await h.chat.getMessages(202)).toEqual([expect.objectContaining({ id: message.id, delivery: "sent" })]);
+});
+
+it("waits for device storage to confirm an ambiguous initial write before posting the same ID", async () => {
+  const h = setup();
+  const save = h.storage.setItem.bind(h.storage);
+  let readable = true;
+  vi.spyOn(h.storage, "setItem").mockImplementationOnce((key, value) => { save(key, value); readable = false; });
+  vi.spyOn(h.storage, "getItemResult").mockImplementation(key => readable ? { ok: true, value: h.storage.getItem(key) } : { ok: false });
+  h.request.mockImplementation(async (_method, path, input) => path.endsWith("/messages") ? sendReceipt(input) : { items: [], cursor: 0, nextCursor: null });
+  const message = await h.direct.send(202, "Friend", "Wait for device confirmation");
+  expect(h.request).not.toHaveBeenCalled();
+  readable = true;
+  await h.direct.sync();
+  const posts = h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"));
+  expect(posts).toHaveLength(1);
+  expect(posts[0]![2]).toMatchObject({ clientMessageId: message.clientMessageId });
+});
+
+it("keeps the original send for recovery if Cloud changes during the local delivery update", async () => {
+  const h = setup();
+  h.community.directRecovery = { generation: "a".repeat(32), restored: false };
+  h.request.mockImplementation(async (_method, path, input) => path.endsWith("/messages")
+    ? sendReceipt(input, { state: "delivered" }) : { items: [], cursor: 0, nextCursor: null });
+  const update = h.chat.updateDelivery.bind(h.chat);
+  let finish!: () => void;
+  const started = new Promise<void>(resolve => {
+    vi.spyOn(h.chat, "updateDelivery").mockImplementationOnce(async (...args) => {
+      resolve();
+      await new Promise<void>(complete => { finish = complete; });
+      return update(...args);
+    });
+  });
+  const message = await h.direct.send(202, "Friend", "Keep until recovery is checked");
+  await started;
+  h.community.directRecovery = { generation: "b".repeat(32), restored: true };
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await h.direct.sync();
+  expect(h.direct.retryable(message.id)).toBe(true);
+  expect((await h.chat.getMessages(202))[0]?.deliveryError).toContain("Cloud was restored");
+  expect(h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"))).toHaveLength(1);
+});
+
 it("retains the accepted ID when both local capture and durable queue rollback fail", async () => {
   const h = setup();
   const setItem = h.storage.setItem.bind(h.storage);
@@ -216,8 +345,8 @@ it("retains the accepted ID when both local capture and durable queue rollback f
   expect(h.direct.retryable(message.id)).toBe(true);
   expect(h.request.mock.calls.some(([method, path]) => method === "POST" && path.endsWith("/messages"))).toBe(false);
   h.direct.destroy(); capture.mockRestore();
-  h.request.mockImplementation(async (method, path) => method === "POST" && path.endsWith("/messages")
-    ? { id: "same-accepted-id", sequence: 1, state: "sent" }
+  h.request.mockImplementation(async (method, path, body) => method === "POST" && path.endsWith("/messages")
+    ? sendReceipt(body)
     : path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null });
   const reopened = new CloudDirect(h.community, h.chat, h.storage, h.options);
   cleanup.push(() => reopened.destroy());
@@ -231,8 +360,8 @@ it("does not let concurrent sync transmit a send while initial capture can still
   const h = setup();
   let failCapture!: (error: Error) => void;
   vi.spyOn(h.chat, "captureCloud").mockImplementationOnce(() => new Promise((_resolve, reject) => { failCapture = reject; }));
-  h.request.mockImplementation(async (method, path) => method === "POST" && path.endsWith("/messages")
-    ? { id: "must-not-send", sequence: 1, state: "sent" }
+  h.request.mockImplementation(async (method, path, body) => method === "POST" && path.endsWith("/messages")
+    ? sendReceipt(body)
     : path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null });
   const pending = h.direct.send(202, "Friend", "Capture has not committed");
   const rejected = expect(pending).rejects.toThrow("has not been sent");
@@ -246,21 +375,74 @@ it("transmits once after a slow initial capture succeeds despite a concurrent sy
   const h = setup();
   const capture = h.chat.captureCloud.bind(h.chat);
   let finishCapture!: () => void;
-  vi.spyOn(h.chat, "captureCloud").mockImplementationOnce(async (...args) => {
+  const captures = vi.spyOn(h.chat, "captureCloud").mockImplementationOnce(async (...args) => {
     await new Promise<void>(resolve => { finishCapture = resolve; });
     return capture(...args);
   });
-  h.request.mockImplementation(async (method, path) => method === "POST" && path.endsWith("/messages")
-    ? { id: "captured-before-send", sequence: 1, state: "sent" }
+  h.request.mockImplementation(async (method, path, body) => method === "POST" && path.endsWith("/messages")
+    ? sendReceipt(body)
     : path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null });
   const pending = h.direct.send(202, "Friend", "Wait for capture");
   await h.direct.sync();
   expect(h.request.mock.calls.some(([method, path]) => method === "POST" && path.endsWith("/messages"))).toBe(false);
   finishCapture(); const message = await pending;
   await h.direct.sync();
+  expect(captures).toHaveBeenCalledTimes(1);
   expect((await h.chat.getMessages(202)).map(m => m.id)).toEqual([message.id]);
   expect(h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"))).toHaveLength(1);
 });
+it.each([
+  { id: "" }, { sequence: -1 }, { state: "unknown" }, { sender: 303 }, { recipient: 404 },
+  { clientMessageId: undefined }, { clientMessageId: crypto.randomUUID() }, { createdAt: 0 }, { mentions: [null] },
+])("keeps an unconfirmed send when the Cloud reply is incomplete or belongs to another message (%j)", async invalid => {
+  vi.useFakeTimers();
+  const h = setup();
+  const posts: unknown[] = [];
+  h.request.mockImplementation(async (method, path, body) => {
+    if (method === "POST" && path.endsWith("/messages")) {
+      posts.push(body);
+      const receipt = sendReceipt(body);
+      return posts.length === 1 ? { ...receipt, ...invalid } : receipt;
+    }
+    return { items: [], cursor: 0, nextCursor: null };
+  });
+  const message = await h.direct.send(202, "Friend", "Confirm this exact send");
+  await vi.advanceTimersByTimeAsync(0);
+  const [pending] = await h.chat.getMessages(202);
+  expect(pending).toMatchObject({ id: message.id, delivery: "waiting" });
+  expect(pending?.cloudId).toBeUndefined();
+  expect(h.direct.retryable(message.id)).toBe(true);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual(posts[0]);
+  expect(await h.chat.getMessages(202)).toEqual([expect.objectContaining({ id: message.id, delivery: "sent" })]);
+});
+
+it("checks the local block list again when a saved send finishes reopening its chat row", async () => {
+  const h = setup();
+  const connection = h.community.client as unknown as { connected: boolean; isProfileBlocked(peer: number): boolean };
+  connection.connected = false;
+  const message = await h.direct.send(202, "Friend", "Queued offline");
+  connection.connected = true;
+  let blocked = false;
+  connection.isProfileBlocked = peer => peer === 202 && blocked;
+  const capture = h.chat.captureCloud.bind(h.chat);
+  let resume!: () => void;
+  const started = new Promise<void>(resolve => {
+    vi.spyOn(h.chat, "captureCloud").mockImplementationOnce(async (...args) => {
+      await new Promise<void>(finish => { resume = finish; resolve(); });
+      return capture(...args);
+    });
+  });
+  const retry = h.direct.retry(message.id);
+  await started;
+  blocked = true;
+  resume();
+  await retry;
+  expect(h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"))).toHaveLength(0);
+  expect((await h.chat.getMessages(202))[0]?.delivery).toBe("failed");
+});
+
 it("acknowledges captured inbox messages even when view and notification observers throw", async () => {
   const h = setup();
   h.options.changed.mockImplementation(() => { throw new Error("view unavailable"); });
@@ -297,9 +479,154 @@ it("batches catch-up read cursors and retains failed writes for reconnect", asyn
 it("history deletion stops pending local retries without promising recall from the server", async () => {
   const h = setup(); h.request.mockImplementation(async (method,path) => { if(method === 'POST' && path.endsWith('messages')) throw new CloudError('offline'); return path === '/v1/read-cursors' ? {items:[]} : {items:[],cursor:0,nextCursor:null}; });
   const message = await h.direct.send(202,'Friend','Queued'); await vi.waitFor(async () => expect((await h.chat.getMessages(202))[0]?.deliveryError).toContain('Not confirmed'));
-  h.direct.clearPending(); await h.chat.clearHistory(); h.request.mockClear(); await h.direct.sync();
+  await h.direct.clearPending(); await h.chat.clearHistory(); h.request.mockClear(); await h.direct.sync();
   expect(h.direct.retryable(message.id)).toBe(false); expect(await h.chat.getMessages(202)).toHaveLength(0);
   expect(h.request.mock.calls.some(([method,path]) => method === 'POST' && path.endsWith('messages'))).toBe(false); h.direct.destroy();
+});
+
+it("receives and acknowledges a live message while an unrelated Direct POST is stalled", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  let finishSend!: () => void;
+  let sent = false, inboxReads = 0, acknowledgements = 0;
+  const incoming = { id: crypto.randomUUID(), clientMessageId: crypto.randomUUID(), sequence: 3, sender: 303,
+    recipient: 101, text: "Already on Cloud", createdAt: Date.now() };
+  h.request.mockImplementation(async (method, path, body) => {
+    if (method === "POST" && path.endsWith("/messages")) return new Promise(resolve => { finishSend = () => resolve(sendReceipt(body, { sequence: 4 })); });
+    if (path.includes("/inbox")) {
+      inboxReads++;
+      const previous = Number(new URL(path, "https://cloud.example").searchParams.get("cursor"));
+      return { items: sent && previous < 3 ? [incoming] : [], cursor: sent ? 3 : previous, nextCursor: null };
+    }
+    if (path.endsWith("/acknowledge")) { acknowledgements++; return {}; }
+    return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
+  });
+  await h.direct.send(202, "Friend", "Sending elsewhere");
+  const catchup = h.direct.sync();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inboxReads).toBe(1);
+    sent = true;
+    for (let i = 0; i < 20; i++) h.hint("direct");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await h.chat.getMessages(303)).map(m => m.content)).toEqual(["Already on Cloud"]);
+    expect(h.options.incoming).toHaveBeenCalledOnce();
+    expect(acknowledgements).toBe(1);
+    expect(inboxReads).toBeLessThanOrEqual(3);
+  } finally {
+    finishSend(); await catchup;
+  }
+});
+
+it("delivers live Direct during history catch-up and merges a delayed copy into the same message", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  Object.defineProperty(h.community, "directHistory", { value: true });
+  const incoming = { id: crypto.randomUUID(), clientMessageId: crypto.randomUUID(), sequence: 9, sender: 202,
+    recipient: 101, text: "While history is loading", createdAt: Date.now(), state: "sent" };
+  let releaseHistory!: (value: unknown) => void;
+  let available = false;
+  h.request.mockImplementation(async (_method, path) => {
+    if (path.includes("/conversations?") && !releaseHistory) return new Promise(resolve => { releaseHistory = resolve; });
+    if (path.includes("/inbox")) {
+      const after = Number(new URL(path, "https://cloud.example").searchParams.get("cursor"));
+      return { items: available && after < 9 ? [incoming] : [], cursor: available ? 9 : after, nextCursor: null };
+    }
+    return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
+  });
+  const catchup = h.direct.sync();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releaseHistory).toBeTypeOf("function");
+    available = true; h.hint("direct");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await h.chat.getMessages(202)).map(m => m.cloudId)).toEqual([incoming.id]);
+    expect(h.options.incoming).toHaveBeenCalledOnce();
+    expect(h.request).toHaveBeenCalledWith("POST", "/v1/direct/acknowledge", { ids: [incoming.id] });
+  } finally {
+    releaseHistory({ items: [{ peer: 202, latest: incoming, readCursor: 0, peerReadCursor: 0 }], nextCursor: null });
+    await catchup;
+  }
+  expect(await h.chat.getMessages(202)).toHaveLength(1);
+  expect((await h.chat.getConversation(202))?.unread).toBe(1);
+  expect(h.options.incoming).toHaveBeenCalledOnce();
+});
+
+it("keeps an incoming notification when a concurrent history snapshot reaches the client first", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  Object.defineProperty(h.community, "directHistory", { value: true });
+  const message = { id: crypto.randomUUID(), clientMessageId: crypto.randomUUID(), sequence: 9, sender: 202,
+    recipient: 101, text: "Snapshot raced the inbox", createdAt: Date.now(), state: "sent" };
+  let finishHistory!: (value: unknown) => void, finishInbox!: (value: unknown) => void;
+  let receiving = false;
+  h.request.mockImplementation(async (_method, path) => {
+    if (path.includes("/conversations?") && !finishHistory) return new Promise(resolve => { finishHistory = resolve; });
+    if (path.includes("/inbox") && receiving && !finishInbox) return new Promise(resolve => { finishInbox = resolve; });
+    return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: receiving ? 9 : 0, nextCursor: null };
+  });
+  const catchup = h.direct.sync(); await vi.advanceTimersByTimeAsync(0);
+  receiving = true; h.hint("direct"); await vi.advanceTimersByTimeAsync(0);
+  finishHistory({ items: [{ peer: 202, latest: message, readCursor: 0, peerReadCursor: 0 }], nextCursor: null });
+  await vi.advanceTimersByTimeAsync(0);
+  finishInbox({ items: [message], cursor: 9, nextCursor: null }); await catchup;
+  expect(await h.chat.getMessages(202)).toHaveLength(1);
+  expect((await h.chat.getConversation(202))?.unread).toBe(1);
+  expect(h.options.incoming).toHaveBeenCalledOnce();
+});
+
+it("notifies once when a silent summary precedes a later inbox delivery, including reload and an ACK retry", async () => {
+  const h = setup();
+  Object.defineProperty(h.community, "directHistory", { value: true });
+  const incoming = { id: crypto.randomUUID(), clientMessageId: crypto.randomUUID(), sequence: 9, sender: 202,
+    recipient: 101, text: "Between snapshots", createdAt: Date.now(), state: "sent" };
+  let available = false, failAck = true;
+  h.request.mockImplementation(async (_method, path) => {
+    if (path.includes("/inbox")) return { items: available ? [incoming] : [], cursor: available ? 9 : 0, nextCursor: null };
+    if (path.includes("/conversations?")) return { items: [{ peer: 202, latest: incoming, readCursor: 0, peerReadCursor: 0 }], nextCursor: null };
+    if (path.endsWith("/acknowledge") && failAck) throw new CloudError("temporary", 503);
+    return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
+  });
+  await h.direct.sync();
+  expect(h.options.incoming).not.toHaveBeenCalled();
+  h.direct.destroy();
+  const chat = new ChatService(h.repository, h.settings);
+  const reopened = new CloudDirect(h.community, chat, h.storage, h.options);
+  cleanup.push(() => reopened.destroy());
+  available = true;
+  await expect(reopened.sync()).rejects.toThrow("temporary");
+  expect(h.options.incoming).toHaveBeenCalledOnce();
+  failAck = false; await reopened.sync();
+  expect(h.options.incoming).toHaveBeenCalledOnce();
+  expect((await chat.getMessages(202)).map(row => row.cloudId)).toEqual([incoming.id]);
+  expect((await chat.getConversation(202))?.unread).toBe(1);
+});
+
+it("loads valid history while an unrelated inbox request is stalled and subsequently fails", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  Object.defineProperty(h.community, "directHistory", { value: true });
+  const incoming = { id: crypto.randomUUID(), clientMessageId: crypto.randomUUID(), sequence: 9, sender: 202,
+    recipient: 101, text: "History independently available", createdAt: Date.now(), state: "sent" };
+  let rejectInbox!: (reason: unknown) => void;
+  h.request.mockImplementation(async (_method, path) => {
+    if (path.includes("/inbox")) return new Promise((_resolve, reject) => { rejectInbox = reject; });
+    if (path.includes("/202/messages")) return { items: [incoming], cursor: 9, readCursor: 0, peerReadCursor: 0, nextCursor: null };
+    return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
+  });
+  const catchup = h.direct.sync().catch(error => error);
+  await vi.advanceTimersByTimeAsync(0);
+  const history = h.direct.loadHistory(202);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.direct.historyState(202).loaded).toBe(true);
+    expect((await h.chat.getMessages(202)).map(row => row.cloudId)).toEqual([incoming.id]);
+    expect(h.options.incoming).not.toHaveBeenCalled();
+  } finally {
+    rejectInbox(new CloudError("temporary", 503));
+    expect(await catchup).toBeInstanceOf(CloudError);
+    await history;
+  }
 });
 
 it("does not lose a delivery event arriving while catch-up is already in flight", async () => {
@@ -313,10 +640,10 @@ it("does not lose a delivery event arriving while catch-up is already in flight"
 });
 
 it("reconciles a read receipt that arrives before the send response", async () => {
-  const h = setup(); let finish!: (value: unknown) => void;
-  h.request.mockImplementation(async (method, path) => {
-    if (method === "POST" && path.endsWith("/messages")) return new Promise(resolve => { finish = resolve; });
-    if (path.includes("/receipts")) return { items: [{ messageId: "fast-read", recipient: 202, state: "read" }], cursor: 1, nextCursor: null };
+  const h = setup(), serverId = crypto.randomUUID(); let finish!: () => void;
+  h.request.mockImplementation(async (method, path, body) => {
+    if (method === "POST" && path.endsWith("/messages")) return new Promise(resolve => { finish = () => resolve(sendReceipt(body, { id: serverId })); });
+    if (path.includes("/receipts")) return { items: [{ messageId: serverId, recipient: 202, state: "read" }], cursor: 1, nextCursor: null };
     return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
   });
   await h.direct.send(202, "Friend", "Fast recipient");
@@ -324,20 +651,20 @@ it("reconciles a read receipt that arrives before the send response", async () =
   const sync = h.direct.sync();
   // Let the inbox and receipt requests race the still-unresolved send.
   await new Promise(resolve => setTimeout(resolve, 10));
-  finish({ id: "fast-read", sequence: 1, state: "sent" });
+  finish();
   await sync;
   await vi.waitFor(async () => expect((await h.chat.getMessages(202))[0]?.delivery).toBe("read"));
   h.direct.destroy();
 });
 
 it("replays an ambiguous send before consuming its offline receipts", async () => {
-  const h = setup(); let available = false;
-  h.request.mockImplementation(async (method, path) => {
+  const h = setup(), serverId = crypto.randomUUID(); let available = false;
+  h.request.mockImplementation(async (method, path, body) => {
     if (method === "POST" && path.endsWith("/messages")) {
       if (!available) throw new CloudError("network_unavailable");
-      return { id: "offline-read", sequence: 1, state: "delivered" };
+      return sendReceipt(body, { id: serverId, state: "delivered" });
     }
-    if (path.includes("/receipts")) return { items: [{ messageId: "offline-read", recipient: 202, state: "read" }], cursor: 1, nextCursor: null };
+    if (path.includes("/receipts")) return { items: [{ messageId: serverId, recipient: 202, state: "read" }], cursor: 1, nextCursor: null };
     return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
   });
   await h.direct.send(202, "Friend", "Accepted before the connection broke");
@@ -353,9 +680,9 @@ it("patches an identified read receipt while an unrelated outgoing POST is still
   h.community.relationships.set(303, { ...h.community.relationships.get(202)! });
   await h.chat.captureCloud({ direction: "outgoing", peerNumber: 202, peerName: "Friend", content: "Already delivered",
     sentAt: Date.now(), includeRoom: false }, { id: "known-local", cloudId: "known-server", cloudSequence: 1, delivery: "delivered" }, false);
-  let finish!: (value: unknown) => void;
-  h.request.mockImplementation(async (method, path) => {
-    if (method === "POST" && path.endsWith("/messages")) return new Promise(resolve => { finish = resolve; });
+  let finish!: () => void;
+  h.request.mockImplementation(async (method, path, body) => {
+    if (method === "POST" && path.endsWith("/messages")) return new Promise(resolve => { finish = () => resolve(sendReceipt(body, { recipient: 303, sequence: 2 })); });
     if (path.includes("/receipts")) return { items: [{ messageId: "known-server", recipient: 202, state: "read" }], cursor: 1, nextCursor: null };
     return path === "/v1/read-cursors" ? { items: [] } : { items: [], cursor: 0, nextCursor: null };
   });
@@ -366,7 +693,7 @@ it("patches an identified read receipt while an unrelated outgoing POST is still
     await vi.waitFor(async () => expect((await h.chat.getMessages(202))[0]?.delivery).toBe("read"));
     expect(h.options.changed).toHaveBeenCalledWith(202, expect.objectContaining({ delivery: "read" }));
   } finally {
-    finish({ id: "slow-server", sequence: 2, state: "sent" }); await sync;
+    finish(); await sync;
   }
 });
 
@@ -442,7 +769,7 @@ it("keeps private image IDs and the same message identity across an ambiguous PO
   expect((await h.chat.getConversation(202))?.lastMessage).toBe("Image");
   h.direct.destroy();
   h.request.mockImplementation(async (method, path, body) => {
-    if (method === "POST" && path.endsWith("/messages")) { expect(body).toEqual(first); return { id: "server-image", sequence: 3, state: "sent" }; }
+    if (method === "POST" && path.endsWith("/messages")) { expect(body).toEqual(first); return sendReceipt(body, { sequence: 3 }); }
     return { items: [], cursor: 0, nextCursor: null };
   });
   const resumed = new CloudDirect(h.community, h.chat, h.storage, h.options); cleanup.push(() => resumed.destroy());
@@ -484,7 +811,7 @@ it("keeps private audio IDs and the same message identity across an ambiguous PO
   expect((await h.chat.getConversation(202))?.lastMessage).toBe("Audio");
   h.direct.destroy();
   h.request.mockImplementation(async (method, path, body) => {
-    if (method === "POST" && path.endsWith("/messages")) { expect(body).toEqual(first); return { id: "server-audio", sequence: 3, state: "sent" }; }
+    if (method === "POST" && path.endsWith("/messages")) { expect(body).toEqual(first); return sendReceipt(body, { sequence: 3 }); }
     return { items: [], cursor: 0, nextCursor: null };
   });
   const resumed = new CloudDirect(h.community, h.chat, h.storage, h.options); cleanup.push(() => resumed.destroy());
@@ -515,7 +842,7 @@ it("holds a previously queued Direct while sending is disabled and resumes with 
   client.connected = true;
   const sends = () => h.request.mock.calls.filter(([method, path]) => method === "POST" && path.endsWith("/messages"));
   h.request.mockImplementation(async (_method, path, body) => {
-    if (path.endsWith("/messages")) return { id: "accepted", sequence: 1, state: "sent", clientMessageId: (body as {clientMessageId:string}).clientMessageId };
+    if (path.endsWith("/messages")) return sendReceipt(body);
     return { items: [], cursor: 0, nextCursor: null };
   });
   await h.direct.sync();
@@ -538,7 +865,7 @@ it("uses Cloud delivery for a mutual swipe match without friendship and stops wh
   const received = vi.fn();
   request.mockImplementation(async (method,path,payload) => {
     if (method === "POST" && path === "/v1/direct/202/messages") {
-      received(payload); return {id:crypto.randomUUID(),sequence:1,state:"sent"};
+      received(payload); return sendReceipt(payload);
     }
     return {items:[],cursor:0,nextCursor:null};
   });

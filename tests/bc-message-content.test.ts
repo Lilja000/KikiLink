@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { cleanBeepMessageContent, parseBeepMessageContent } from "../src/bc/message-content";
 
 describe("cleanBeepMessageContent", () => {
+  it("presents a native BC Reply as the same readable quote used by Direct", () => {
+    const snippet = "Earlier message ".repeat(7).trim();
+    const trailer = { messageType: "Reply", messageId: "native123", messageColor: "#FFFFFF",
+      replyTo: { id: "original12", senderName: "Kaia", snippet } };
+    const wire = "My reply\n\uf124" + JSON.stringify(trailer);
+    expect(parseBeepMessageContent(wire)).toEqual({ content: `> Reply to Kaia: ${snippet}\nMy reply`, messageId: "native123" });
+    const lookalike = wire.replace('"snippet"', '"unrelated"');
+    expect(cleanBeepMessageContent(lookalike)).toBe(lookalike);
+  });
   it("removes the trailing display metadata reported by compatible Beep senders", () => {
     expect(
       cleanBeepMessageContent(

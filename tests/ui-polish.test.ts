@@ -208,6 +208,54 @@ describe("requested interface cleanup", () => {
     expect(list().querySelectorAll(".kl-mailbox-item")).toHaveLength(items.length);
   });
 
+  it("keeps the Inbox scroll container and unchanged notification rows connected during background refreshes", async () => {
+    const items = Array.from({ length: 40 }, (_, index) => ({
+      id: index + 1, kind: "mention", actor: 22, targetType: "post", targetId: "1",
+      count: 1, read: false, pending: false, createdAt: index + 1, updatedAt: index + 1,
+    }));
+    let refresh = () => {};
+    const mailbox = { unread: 40, items, nextCursor: null };
+    const readMail = vi.fn(async () => {});
+    const community = {
+      supported: true, client: { connected: true }, adapter: { getMemberName: () => "Robin" },
+      mailbox, mailboxLoaded: true, readMail,
+      subscribe(fn: typeof refresh) { refresh = fn; return () => {}; }, refresh: async () => {},
+    } as unknown as CommunityService;
+    const inbox = new MailboxPopover(community, { open: vi.fn(), platformPreview: true });
+    cleanup.push(() => inbox.destroy());
+    const page = inbox.inlineElement;
+    document.body.append(inbox.button, inbox.element, page);
+    inbox.setInlineVisible(true);
+    await vi.waitFor(() => expect(page.querySelector(".kl-mailbox-list")?.getAttribute("aria-busy")).toBe("false"));
+    const list = page.querySelector<HTMLElement>(".kl-mailbox-list")!;
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-mail-id]")];
+    const button = list.querySelector<HTMLButtonElement>('[data-mail-action="open-8"]')!;
+    button.focus();
+    list.scrollTop = 400;
+    for (let i = 0; i < 3; i++) {
+      mailbox.items = mailbox.items.map(item => ({ ...item }));
+      refresh();
+    }
+    expect(rows.filter(row => row.isConnected)).toHaveLength(40);
+    expect(page.querySelector(".kl-mailbox-list")).toBe(list);
+    expect(list.scrollTop).toBe(400);
+    expect(document.activeElement).toBe(button);
+    expect(inbox.element.querySelectorAll("[data-mail-id]")).toHaveLength(0);
+
+    mailbox.items[3] = { ...mailbox.items[3]!, read: true };
+    mailbox.unread--;
+    refresh();
+    expect(rows.filter(row => row.isConnected)).toHaveLength(39);
+    expect(list.querySelector('[data-mail-id="4"]')?.getAttribute("data-unread")).toBe("false");
+    expect(document.activeElement).toBe(button);
+    const read = list.querySelector<HTMLButtonElement>('[data-mail-action="read-8"]')!;
+    read.click();
+    await vi.waitFor(() => expect(readMail).toHaveBeenCalledWith(8));
+    expect(list.querySelector<HTMLButtonElement>('[data-mail-action="read-8"]')?.disabled).toBe(false);
+    await inbox.open();
+    expect(inbox.element.querySelectorAll("[data-mail-id]")).toHaveLength(6);
+  });
+
   it("shows one Mute action first and all existing durations in a second sheet", async () => {
     const { service, shadow } = await viewHarness({ chat: true });
     shadow.querySelector<HTMLElement>(".kl-chat-person")!.dispatchEvent(

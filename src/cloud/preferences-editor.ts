@@ -80,6 +80,7 @@ export class PreferencesEditor {
   #data: Preferences | undefined;
   #base: Preferences | undefined;
   #modeDirty = false;
+  #visibilityWriteGeneration: number | undefined;
   #showFull = false;
   #activeSelector: string | undefined;
   #busy = false;
@@ -115,8 +116,9 @@ export class PreferencesEditor {
     this.#mode.addEventListener("change", () => {
       if (!this.#data) return;
       this.#data.mode = this.#mode.value as Preferences["mode"];
-      this.#modeDirty = this.#data.mode !== this.#base?.mode;
-      this.#changed("Visibility changed. Saving…");
+      // A pending write can still change the server away from the original mode.
+      this.#modeDirty = this.#data.mode !== this.#base?.mode || this.#visibilityWriteGeneration === this.#generation;
+      this.#changed(this.dirty ? "Visibility changed. Saving…" : "Visibility restored.");
     });
     this.#search.addEventListener("input", () => this.#renderBrowser());
     this.#importFile.accept = ".json,application/json";
@@ -516,6 +518,7 @@ export class PreferencesEditor {
     if (!valid()) throw new CloudError("session_changed");
     const updates = Object.fromEntries([...this.#pending.entries()].slice(0, MAX_PATCH_ENTRIES));
     const mode = this.#modeDirty ? this.#data.mode : undefined;
+    this.#visibilityWriteGeneration = mode === undefined ? undefined : generation;
     const revision = this.#data.revision;
     this.#lastSaveAt = Date.now();
     this.#status.textContent = "Saving preferences…";
@@ -540,7 +543,7 @@ export class PreferencesEditor {
       this.#rateLimitRetries = 0;
       this.#legacyCatalog = saved.catalogVersion === LEGACY_CATALOG_VERSION;
       for (const [id, value] of Object.entries(updates)) if (sameUpdate(this.#pending.get(id), value)) this.#pending.delete(id);
-      if (mode && this.#data.mode === mode) this.#modeDirty = false;
+      if (this.#data.mode === canonical.mode) this.#modeDirty = false;
       const localRatings = { ...canonical.ratings };
       for (const [id, value] of this.#pending) {
         if (value === null) delete localRatings[id]; else localRatings[id] = value;
@@ -579,6 +582,8 @@ export class PreferencesEditor {
       }
       const message = this.#showSaveError(error);
       throw new Error(message);
+    } finally {
+      this.#visibilityWriteGeneration = undefined;
     }
   }
 

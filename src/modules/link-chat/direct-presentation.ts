@@ -42,9 +42,11 @@ export class DirectPresentation {
     if (this.storage.getItem(this.#key) !== value) throw new Error("Could not save local message changes.");
     this.#source = value; this.#saved = next;
   }
-  hasPeer(peer: number): boolean {
+  hasPeer(peer: number, at?: number): boolean {
     try { this.#load(); } catch { return true; }
-    for (const changes of [this.#session, this.#saved]) for (const row of changes.values()) if (row.peer === peer) return true;
+    for (const changes of [this.#session, this.#saved]) for (const row of changes.values()) {
+      if (row.peer === peer && (at === undefined || row.at === at)) return true;
+    }
     return false;
   }
   project(message: LinkMessage): LinkMessage | undefined {

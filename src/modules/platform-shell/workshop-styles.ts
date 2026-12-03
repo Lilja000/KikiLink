@@ -7,9 +7,6 @@ export const workshopStyles=`
 .kl-workshop-page .kl-workshop-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:36px;padding:0 12px;border-radius:8px;background:var(--kl-accent);border-color:var(--kl-accent);color:var(--kl-accent-foreground,#fff8ee);font-weight:650}
 .kl-workshop-page .kl-workshop-primary>.kl-icon{flex:none;width:16px;height:16px}
 .kl-workshop-page .kl-workshop-primary:not(:disabled):hover{background:var(--kl-accent-hover,var(--kl-accent))}
-.kl-workshop-page .kl-workshop-nav{display:flex;gap:4px;border-bottom:1px solid var(--kl-border);margin-bottom:18px;overflow-x:auto;scrollbar-width:none}
-.kl-workshop-page .kl-workshop-nav>.kl-text-button{border:0;border-bottom:2px solid transparent;border-radius:0;white-space:nowrap;padding:9px 12px;color:var(--kl-muted)}
-.kl-workshop-page .kl-workshop-nav>[aria-current=page]{color:var(--kl-text);border-bottom-color:var(--kl-accent);font-weight:650}
 .kl-workshop-page .kl-workshop-menu{position:relative;flex:none;margin:0;padding:0;border:0;background:transparent}
 .kl-workshop-page .kl-workshop-menu>summary{width:42px;height:36px;display:grid;place-items:center;list-style:none;border:1px solid var(--kl-border);border-radius:8px;background:var(--kl-surface-2)}
 .kl-workshop-page .kl-workshop-menu>summary>.kl-icon{width:16px;height:16px}
@@ -225,7 +222,6 @@ export const workshopStyles=`
 .kl-workshop-page .kl-workshop-install-footer>button{min-height:36px;max-width:100%;padding:0 12px;border-radius:8px;font-size:12px;line-height:1.5;font-weight:550;overflow-wrap:anywhere}
 .kl-workshop-page .kl-workshop-install-footer>.kl-workshop-action-primary{font-weight:650;color:#fff;border-color:color-mix(in srgb,var(--kl-accent) 58%,var(--kl-muted))}
 .kl-workshop-page [role=status]:empty{display:none}
-.kl-workshop-draft-shortcuts{display:flex;gap:8px;margin-bottom:14px}
 .kl-workshop-page .kl-workshop-secondary-actions{margin-top:10px}
 .kl-workshop-page .kl-workshop-secondary-actions .kl-text-button{margin:4px 8px 4px 0}
 .kl-workshop-heading:not([hidden])~.kl-workshop-body .kl-workshop-installed-title{display:none}
@@ -242,7 +238,6 @@ export const workshopStyles=`
 .kl-workshop-installed-row>.kl-workshop-type-preview>span,.kl-workshop-installed-row>.kl-workshop-type-preview::before,.kl-workshop-installed-row>.kl-workshop-type-preview::after{display:none}
 .kl-workshop-installed-row>.kl-workshop-type-preview>svg{width:20px;height:20px}
 .kl-workshop-library-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
-.kl-workshop-page .kl-workshop-library-toolbar>.kl-workshop-import-details{margin:0;padding:8px 10px;max-width:100%}
 .kl-workshop-page .kl-workshop-update-button,.kl-workshop-page .kl-workshop-installed-actions>.kl-text-button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border-radius:8px;font-size:11px}
 .kl-workshop-update-button>.kl-icon{width:14px;height:14px}
 .kl-workshop-library-toolbar>.kl-profile-section-note{flex:1 1 160px;min-width:0;margin:0}
@@ -291,7 +286,7 @@ export const workshopStyles=`
   .kl-workshop-results{height:0;overflow:hidden}
   .kl-workshop-installed-actions{width:100%}
 }
-@container kl-workshop (max-width:600px){.kl-workshop-layout{grid-template-columns:minmax(0,1fr)}.kl-workshop-page .kl-workshop-nav>.kl-text-button{padding-inline:9px}}
+@container kl-workshop (max-width:600px){.kl-workshop-layout{grid-template-columns:minmax(0,1fr)}}
 @container kl-workshop (max-width:600px){.kl-workshop-detail-header,.kl-workshop-page .kl-workshop-section{padding:12px}.kl-workshop-heading-copy h1{font-size:21px}.kl-workshop-detail-heading{gap:9px}.kl-workshop-detail-heading>.kl-workshop-type-preview{width:36px;height:36px;border-radius:8px}}
 @container kl-workshop (max-width:600px){
   .kl-workshop-detail-heading>.kl-workshop-type-preview>svg{width:20px;height:20px}

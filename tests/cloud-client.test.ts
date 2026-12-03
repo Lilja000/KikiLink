@@ -560,3 +560,123 @@ it('a privacy acknowledgement invalidates local profile consumers even without a
  const {client}=setup(fetchImpl),hint=vi.fn();const unsubscribe=client.subscribe(hint);
  try{await client.connect();await client.request('PATCH','/v1/privacy/me',{revision:0,showLocation:false});expect(hint).toHaveBeenCalledWith('profiles-cleared');expect(hint).toHaveBeenCalledWith('privacy');}finally{unsubscribe();client.destroy();}
 });
+
+describe('Cloud request scheduling', () => {
+  const direct = '/v1/direct/202/messages';
+  const group = '/v1/conversations/group-id/messages';
+  const channel = '/v1/communities/community-id/channels/channel-id/messages';
+  const feed = '/v1/feed';
+  async function queuedTransport() {
+    const started: string[] = [];
+    const releases: Array<() => void> = [];
+    const { client, setMember } = setup(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/auth/challenges') return response({ challengeId: crypto.randomUUID(), proof: 'a'.repeat(43), exchange: 'b'.repeat(43), verifierMember: 909, expiresAt: Date.now() + 60000 });
+      if (path === '/v1/auth/exchange') return response({ memberNumber: 101, token: 't'.repeat(43), expiresAt: Date.now() + 3600000 });
+      expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${'t'.repeat(43)}`);
+      started.push(path);
+      await new Promise<void>(resolve => releases.push(resolve));
+      return response({});
+    });
+    await client.connect();
+    const work: Promise<unknown>[] = [];
+    const submit = (method: string, path: string, signal?: AbortSignal) => {
+      const task = client.request(method, path, method === 'POST' ? { text: 'queued' } : undefined, true, signal);
+      work.push(task.catch(() => {}));
+      return task;
+    };
+    const photos = (n: number, start = 0) => {
+      for (let i = start; i < n + start; i++) void submit('GET', `/v1/profiles/${300 + i}`);
+    };
+    const release = async () => {
+      releases.shift()!();
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    };
+    const close = async () => { client.destroy(); releases.splice(0).forEach(done => done()); await Promise.all(work); };
+    return { started, releases, submit, photos, release, close, setMember };
+  }
+
+  it.each([direct, group, channel, feed, '/v1/feed/10/comments'])('admits %s from a full queue of profile reads and dispatches it at the first free slot', async path => {
+    const q = await queuedTransport();
+    try {
+      q.photos(30);
+      const sent = q.submit('POST', path);
+      expect(q.started).toHaveLength(6);
+      await q.release();
+      expect(q.started[6]).toBe(path);
+      expect(q.releases).toHaveLength(6);
+      expect(q.started.filter(p => p === path)).toHaveLength(1);
+      for (let i = 0; i < 6; i++) await q.release();
+      await expect(sent).resolves.toEqual({});
+    } finally { await q.close(); }
+  });
+
+  it.each(['inbox', 'receipts'])('fetches Direct %s hints promptly while retaining admission for an outgoing message', async endpoint => {
+    const q = await queuedTransport();
+    try {
+      q.photos(30);
+      void q.submit('GET', `/v1/direct/${endpoint}?limit=40&cursor=20`);
+      const saturated = q.submit('GET', '/v1/direct/inbox?limit=40&cursor=40');
+      await expect(saturated).rejects.toMatchObject({ code: 'too_many_requests', status: 429 });
+      void q.submit('POST', direct);
+      await q.release();
+      await q.release();
+      expect(q.started.slice(6)).toEqual([`/v1/direct/${endpoint}`, direct]);
+    } finally { await q.close(); }
+  });
+
+  it('retains the order of earlier mutations, multiple sends, and gives older display reads a turn', async () => {
+    const q = await queuedTransport();
+    try {
+      q.photos(7);
+      void q.submit('PUT', '/v1/blocks/202');
+      q.photos(2, 7);
+      for (const route of [direct, group, feed, channel]) void q.submit('POST', route);
+      for (let i = 0; i < 8; i++) await q.release();
+      expect(q.started.slice(6)).toEqual(['/v1/profiles/306', '/v1/blocks/202', direct, group, feed, '/v1/profiles/307', '/v1/profiles/308', channel]);
+    } finally { await q.close(); }
+  });
+
+  it('starts the network deadline at dispatch and drops a cancelled send without making the request', async () => {
+    const q = await queuedTransport();
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      q.photos(6);
+      const controller = new AbortController();
+      const cancelled = q.submit('POST', direct, controller.signal);
+      void q.submit('POST', group);
+      expect(timeouts).toHaveBeenCalledTimes(6);
+      controller.abort();
+      await expect(cancelled).rejects.toMatchObject({ code: 'request_cancelled' });
+      await q.release();
+      expect(q.started[6]).toBe(group);
+      expect(timeouts).toHaveBeenCalledTimes(7);
+    } finally { timeouts.mockRestore(); await q.close(); }
+  });
+});
+
+it.each(['disconnect', 'cancel', 'switch'] as const)('classifies an interrupted response body after a send on %s without replay', async event => {
+  const signal = new AbortController();
+  let posts = 0;
+  let body!: ReadableStream<Uint8Array>;
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const { client, setMember } = setup(async (url) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/auth/challenges') return response({ challengeId: crypto.randomUUID(), proof: 'a'.repeat(43), exchange: 'b'.repeat(43), verifierMember: 909, expiresAt: Date.now() + 60000 });
+    if (path === '/v1/auth/exchange') return response({ memberNumber: 101, token: 't'.repeat(43), expiresAt: Date.now() + 3600000 });
+    posts++;
+    body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
+    return new Response(body);
+  });
+  try {
+    await client.connect();
+    const send = client.request('POST', '/v1/direct/202/messages', { text: 'Hello' }, true, signal.signal);
+    await vi.waitFor(() => expect(body?.locked).toBe(true));
+    if (event === 'cancel') signal.abort();
+    if (event === 'switch') setMember(303);
+    stream.error(new TypeError('connection reset'));
+    const code = event === 'cancel' ? 'request_cancelled' : event === 'switch' ? 'account_changed' : 'cloud_temporarily_unavailable';
+    await expect(send).rejects.toMatchObject(event === 'disconnect' ? { code, status: 503 } : { code });
+    expect(posts).toBe(1);
+  } finally { client.destroy(); }
+});

@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudClient, CloudError } from "../src/cloud/client";
 import { CloudFeedView, type SocialFeatures } from "../src/cloud/feed-view";
+import { FeedContentDrafts } from "../src/cloud/feed-content-intent";
 import { FeedPollView } from "../src/cloud/feed-poll";
 import { SocialUI } from "../src/cloud/social-ui";
 import { formatClockTime, getTimeFormatPreference, refreshClockText } from "../src/core/time-format";
@@ -26,7 +27,7 @@ function setup(handler: (method: string, path: string, body: any) => Promise<unk
     const node = document.createElement("span"); node.dataset.image = id; return node;
   });
   const blocked = new Set<number>();
-  const client = { memberNumber: 101, connected: true, request, profile: async (member: number) => profile(member), subscribe: () => () => {}, isProfileBlocked: () => false } as unknown as CloudClient;
+  const client = { memberNumber: 101, connected: true, request, profile: async (member: number) => profile(member), subscribe: () => () => {}, isProfileBlocked: () => false, origin: "https://cloud.example.test" } as unknown as CloudClient;
   const ui = new SocialUI({ client, image, openProfile: () => {}, isBlocked: member => blocked.has(member), run: async (action, button) => {
     if (button) button.disabled = true;
     try { await action(); } catch (error) { errors.push(error); } finally { if (button) button.disabled = false; }
@@ -37,6 +38,63 @@ function setup(handler: (method: string, path: string, body: any) => Promise<unk
 }
 
 describe("Feed community tools", () => {
+  it("keeps an unchanged live page and its controls untouched while the reader is scrolling", async () => {
+    const posts = Array.from({ length: 20 }, (_, index) => post({ id: 30 - index }));
+    posts[0]!.poll = poll();
+    posts[1]!.mediaIds = ["photo"];
+    const { view } = setup(async () => ({ items: structuredClone(posts), nextCursor: null }), true);
+    await view.render(features);
+    const cards = view.element.querySelector<HTMLElement>(".kl-feed-posts")!;
+    const reactions = cards.querySelector<HTMLElement>(".kl-reactions")!;
+    const scrollWrites = vi.spyOn(view.element, "scrollTop", "set");
+    view.element.scrollTop = 200;
+    scrollWrites.mockClear();
+    vi.spyOn(cards.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -60, 400, 300));
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver(records => mutations.push(...records));
+    observer.observe(cards, { subtree: true, childList: true, attributes: true, characterData: true });
+    try {
+      await view.sync();
+      mutations.push(...observer.takeRecords());
+      expect(mutations.length).toBe(0);
+      expect(scrollWrites).not.toHaveBeenCalled();
+      posts[0]!.commentCount = 4;
+      await view.sync();
+      expect(cards.querySelector(".kl-post-comments-button")?.getAttribute("aria-label")).toBe("Comments · 4");
+      expect(cards.querySelector(".kl-reactions")).toBe(reactions);
+    } finally { observer.disconnect(); }
+  });
+
+  it("measures the unread post once per frame during rapid scrolling, and stops after it is read", async () => {
+    const { view } = setup(async () => ({ items: [post()], nextCursor: null }), true);
+    view.options.canRead = () => true;
+    const acknowledge = vi.fn();
+    view.options.readFresh = acknowledge;
+    await view.render(features);
+    const card = view.element.querySelector<HTMLElement>(".kl-feed-post")!;
+    const measure = vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 4000, 400, 300));
+    for (let i = 0; i < 20; i++) view.element.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(measure).toHaveBeenCalled());
+    expect(measure).toHaveBeenCalledTimes(1);
+    expect(acknowledge).not.toHaveBeenCalled();
+    measure.mockReturnValue(new DOMRect(0, 100, 400, 300));
+    view.element.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() => expect(acknowledge).toHaveBeenCalledOnce());
+    view.element.dispatchEvent(new Event("scroll"));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    expect(measure).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves focus on the empty Feed while a background refresh returns the same empty page", async () => {
+    const { view } = setup(async () => ({ items: [], nextCursor: null }), true);
+    await view.render(features);
+    const reset = view.element.querySelector<HTMLButtonElement>(".kl-feed-empty-actions button")!;
+    reset.focus();
+    await view.sync();
+    expect(view.element.querySelector(".kl-feed-empty-actions button")).toBe(reset);
+    expect(document.activeElement).toBe(reset);
+  });
+
   it("starts the platform Feed at the post list and resumes a closed draft in its dialog", async () => {
     const { view, request } = setup(async (method, path, body) => method === "POST" && path === "/v1/feed"
       ? post({ id: 8, author: 101, text: body.text }) : { items: [post()], nextCursor: null }, true);
@@ -290,6 +348,79 @@ describe("Feed community tools", () => {
     expect(view.element.querySelector(".kl-feed-post-text [aria-expanded='false']")).not.toBeNull();
   });
 
+  it("can resume the same post when its composer closes during attachment preparation", async () => {
+    const { client, request } = setup(async method => method === "POST" ? post() : { memberNumber: 101, features: {} });
+    const store = new FeedContentDrafts(client);
+    const key = "create:post:resume";
+    const data = { text: "Keep this", clientId: crypto.randomUUID(), mediaIds: [] };
+    store.save(key, { action: "create", type: "post", targetId: null, postId: null }, { required: false }, data);
+    let active = true;
+    await store.send(key, () => active, async payload => {
+      active = false;
+      return { ...payload, mediaIds: ["image"] };
+    });
+    expect(request.mock.calls.filter(([method]) => method === "POST")).toHaveLength(0);
+    expect(store.blocked(key)).toBe(false);
+    const operationId = store.get(key)!.pending!.operationId;
+    active = true;
+    await store.send(key, () => active, async payload => ({ ...payload, mediaIds: ["image"] }));
+    expect(request.mock.calls.filter(([method]) => method === "POST")).toEqual([["POST", "/v1/feed", { ...data, mediaIds: ["image"] }]]);
+    expect(store.get(key)!.pending!.receipt!.operationId).toBe(operationId);
+    store.close();
+  });
+
+  it("keeps an offline post retryable and holds it when reconnection finds a different Feed generation", async () => {
+    const generation = "a".repeat(32);
+    const { client, request } = setup(async () => ({
+      memberNumber: 101, features: { feedContentRecoveryGeneration: true },
+      directRecovery: { generation: "b".repeat(32), restored: true },
+    }));
+    const store = new FeedContentDrafts(client);
+    const key = "create:post:offline";
+    store.save(key, { action: "create", type: "post", targetId: null, postId: null }, { required: true, generation },
+      { text: "Original draft", clientId: crypto.randomUUID(), mediaIds: [] });
+    Object.assign(client, { connected: false });
+    await expect(store.send(key, () => true)).rejects.toMatchObject({ code: "not_connected" });
+    expect(store.blocked(key)).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    Object.assign(client, { connected: true });
+    await expect(store.send(key, () => true)).rejects.toThrow();
+    expect(store.blocked(key)).toBe(true);
+    expect(request.mock.calls).toEqual([["GET", "/v1/me"]]);
+    expect(store.get(key)!.pending!.payload.text).toBe("Original draft");
+    store.close();
+  });
+
+  it("publishes a text post after one source check and only reads again when the receipt is already confirmed", async () => {
+    const generation = "a".repeat(32);
+    const capabilities = { ...features, feedContentRecoveryGeneration: true };
+    let readAttempts = 0;
+    const { view, request, errors } = setup(async (method, path, body) => {
+      if (path === "/v1/me") return { memberNumber: 101, features: capabilities, directRecovery: { generation, restored: false } };
+      if (method === "POST") return { applied: true, action: "create", targetType: "post", targetId: 7, postId: 7,
+        revision: 1, operationId: body.operationId, recoveryGeneration: generation };
+      if (path === `/v1/feed/7?recoveryGeneration=${generation}`) {
+        if (++readAttempts === 1) throw new CloudError("network_error");
+        return { ...post({ author: 101, text: "First" }), recoveryGeneration: generation };
+      }
+      return { items: [], nextCursor: null, recoveryGeneration: generation };
+    });
+    await view.render(capabilities);
+    request.mockClear();
+    input(view.element, "Share a post", "First");
+    button(view.element, "Post").click();
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(request.mock.calls.map(([method, path]) => [method, path])).toEqual([
+      ["GET", "/v1/me"], ["POST", "/v1/feed"], ["GET", `/v1/feed/7?recoveryGeneration=${generation}`],
+    ]);
+    expect(request.mock.calls[1]![2]).toMatchObject({ text: "First", mediaIds: [], recoveryGeneration: generation,
+      clientId: expect.any(String), operationId: expect.any(String) });
+    input(view.element, "Share a post", "First and next");
+    button(view.element, "Retry post").click();
+    await vi.waitFor(() => expect(view.element.querySelector<HTMLTextAreaElement>('[aria-label="Share a post"]')!.value).toBe(" and next"));
+    expect(request.mock.calls.filter(([method]) => method === "POST")).toHaveLength(1);
+  });
+
   it("creates poll-only posts with one stable closing timestamp and preserves new typing", async () => {
     let finish!: (value: CloudPost) => void;
     const { view, request } = setup(async (method, path) => method === "POST" && path === "/v1/feed"
@@ -297,6 +428,7 @@ describe("Feed community tools", () => {
     await view.render(features); button(view.element, "Poll").click();
     input(view.element, "Poll question", "Tonight?"); input(view.element, "Poll option 1", "Games"); input(view.element, "Poll option 2", "Movie");
     button(view.element, "Post").click(); await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(request.mock.calls.filter(([, path]) => path === "/v1/me")).toHaveLength(1);
     const sent = request.mock.calls.find(([method]) => method === "POST")![2];
     expect(sent.poll).toMatchObject({ question: "Tonight?", options: ["Games", "Movie"], multiple: false });
     input(view.element, "Share a post", "Next thought"); finish(post({ author: 101, text: "", poll: poll() }));
@@ -370,6 +502,42 @@ describe("Feed community tools", () => {
     const sent = request.mock.calls.filter(([method]) => method === "POST").map(([, , body]) => body);
     expect(sent[1].text).toBe("Hello @bravo"); expect(sent[1].clientId).not.toBe(sent[0].clientId);
     expect(view.element.querySelector<HTMLTextAreaElement>('[aria-label="Comment"]')!.value).toBe("");
+  });
+
+  it("keeps every visible comment reachable when a page crosses the display limit and a retry fails", async () => {
+    const comments: CloudComment[] = Array.from({ length: 105 }, (_, index) => ({
+      ...post(), id: index + 1, postId: 7, author: index === 0 ? 303 : 202, parentId: null, replyTo: null,
+    }));
+    let failNext = false;
+    const { view, blocked, errors } = setup(async (_method, path) => {
+      if (!path.includes("/comments")) return { items: [post()], nextCursor: null };
+      if (failNext) { failNext = false; throw new CloudError("network_error"); }
+      const params = new URL(path, "https://cloud.example").searchParams;
+      const cursor = Number(params.get("cursor"));
+      const items = comments.filter(comment => comment.id > cursor).slice(0, Number(params.get("limit")));
+      const last = items.at(-1)?.id;
+      return { items, nextCursor: last && last < comments.length ? last : null };
+    }, true);
+    blocked.add(303);
+    await view.render({ ...features, reactions: [] });
+    button(view.element, "Comments · 0").click();
+    const rows = () => [...view.element.querySelectorAll<HTMLElement>("[data-comment-id]")].map(row => Number(row.dataset.commentId));
+    await vi.waitFor(() => expect(rows()).toHaveLength(19));
+    for (const expected of [39, 59, 79, 99, 100]) {
+      button(view.element, "Load more comments").click();
+      await vi.waitFor(() => expect(rows()).toHaveLength(expected));
+    }
+    const firstWindow = rows();
+    expect(firstWindow).toEqual(comments.slice(1, 101).map(comment => comment.id));
+    const next = button(view.element, "Next comments");
+    expect(next.hidden).toBe(false);
+    failNext = true;
+    next.click();
+    await vi.waitFor(() => expect(errors).toHaveLength(1));
+    expect(rows()).toEqual(firstWindow);
+    next.click();
+    await vi.waitFor(() => expect(rows()).toEqual([102, 103, 104, 105]));
+    expect(next.hidden).toBe(true);
   });
 
   it("sends parent IDs and displays compact reply threads without inserting name prefixes into text", async () => {

@@ -1,5 +1,9 @@
-import type { MessageTextRange } from "./message-actions";
 import { isDirectImageUrl } from "./media";
+
+export interface MessageTextRange {
+  start: number;
+  end: number;
+}
 
 const tags = { "*": "em", "**": "strong", "__": "u", "~~": "s" } as const;
 type Marker = keyof typeof tags;

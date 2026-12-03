@@ -36,8 +36,6 @@ const CATBOX_UPLOAD_ENDPOINT =
     : "https://catbox.moe/user/api.php";
 const FUSAM_CATBOX_UPLOAD_ERROR =
   "Long-lived Catbox uploads are unavailable in FUSAM. Use a temporary upload or install KikiLink as a userscript.";
-const CLOUD_NAME_PATTERN = /^[a-z0-9_-]{1,64}$/iu;
-const UPLOAD_PRESET_PATTERN = /^[a-z0-9_-]{1,128}$/iu;
 
 export interface UploadProgress {
   loaded: number;
@@ -61,11 +59,6 @@ export interface LitterboxUploadConfig {
   retention: LitterboxRetention;
 }
 
-export interface CloudinaryUploadConfig {
-  cloudName: string;
-  uploadPreset: string;
-}
-
 export interface PreparedLocalImage {
   blob: Blob;
   width: number;
@@ -76,11 +69,6 @@ export interface PreparedLocalImage {
 export interface LocalImageUploader<Config = LitterboxUploadConfig> {
   prepare(file: File): Promise<PreparedLocalImage>;
   upload(image: PreparedLocalImage, config: Config, signal?: AbortSignal): Promise<string>;
-}
-
-interface CloudinaryUploadResponse {
-  secure_url?: unknown;
-  error?: { message?: unknown };
 }
 
 /**
@@ -274,79 +262,6 @@ export async function uploadMusicToCatbox(
   const url = normalizeCatboxAudioUrl(response.body.trim());
   if (!url) throw new Error("Catbox returned an unexpected track link");
   return url;
-}
-
-export class CloudinaryImageUploader implements LocalImageUploader<CloudinaryUploadConfig> {
-  constructor(private readonly request: typeof fetch = globalThis.fetch.bind(globalThis)) {}
-
-  prepare(file: File): Promise<PreparedLocalImage> {
-    return prepareLocalImage(file);
-  }
-
-  async upload(
-    image: PreparedLocalImage,
-    config: CloudinaryUploadConfig,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const normalizedConfig = normalizeCloudinaryUploadConfig(config);
-    if (!normalizedConfig) throw new Error("Complete the local image upload setup first");
-    validatePreparedImage(image);
-
-    const form = new FormData();
-    form.append("file", preparedImageFile(image));
-    form.append("upload_preset", normalizedConfig.uploadPreset);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), IMAGE_UPLOAD_TIMEOUT_MS);
-    const cancel = (): void => controller.abort();
-    signal?.addEventListener("abort", cancel, { once: true });
-
-    try {
-      if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
-      const response = await this.request(
-        `https://api.cloudinary.com/v1_1/${encodeURIComponent(normalizedConfig.cloudName)}/image/upload`,
-        {
-          method: "POST",
-          body: form,
-          credentials: "omit",
-          referrerPolicy: "no-referrer",
-          signal: controller.signal,
-        },
-      );
-      const payload = (await response.json().catch(() => ({}))) as CloudinaryUploadResponse;
-      if (!response.ok) {
-        const providerMessage =
-          typeof payload.error?.message === "string" ? payload.error.message : undefined;
-        throw new Error(providerMessage ?? `Image host returned HTTP ${response.status}`);
-      }
-
-      const directUrl =
-        typeof payload.secure_url === "string" ? normalizeImageUrl(payload.secure_url) : null;
-      if (!directUrl || !isExpectedCloudinaryUrl(directUrl, normalizedConfig.cloudName)) {
-        throw new Error("The image host returned an unexpected link");
-      }
-      return directUrl;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw new Error(signal?.aborted ? "The upload was cancelled" : "The image upload timed out");
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-    }
-  }
-}
-
-export function normalizeCloudinaryUploadConfig(value: unknown): CloudinaryUploadConfig | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const source = value as Record<string, unknown>;
-  const cloudName = typeof source.cloudName === "string" ? source.cloudName.trim() : "";
-  const uploadPreset =
-    typeof source.uploadPreset === "string" ? source.uploadPreset.trim() : "";
-  if (!CLOUD_NAME_PATTERN.test(cloudName) || !UPLOAD_PRESET_PATTERN.test(uploadPreset)) {
-    return null;
-  }
-  return { cloudName, uploadPreset };
 }
 
 export function normalizeLitterboxUploadConfig(value: unknown): LitterboxUploadConfig | null {
@@ -1041,14 +956,6 @@ function canvasToWebpAtQuality(canvas: HTMLCanvasElement, quality: number): Prom
       quality,
     );
   });
-}
-
-function isExpectedCloudinaryUrl(value: string, cloudName: string): boolean {
-  const url = new URL(value);
-  return (
-    url.hostname === "res.cloudinary.com" &&
-    url.pathname.startsWith(`/${cloudName}/image/upload/`)
-  );
 }
 
 function isExpectedLitterboxUrl(value: string): boolean {

@@ -353,6 +353,9 @@ export class CloudProfileEditor {
   }
   async #showStored(id: string, target: HTMLElement, generation: number): Promise<void> {
     const key = `stored:${id}`;
+    const kind = target === this.#fields?.avatarPreview ? "avatar" : "banner";
+    const current = () => this.#open && generation === this.#generation && target.isConnected
+      && this.current?.[kind === "avatar" ? "avatarId" : "bannerId"] === id;
     const cached = this.#previewUrls.get(key);
     if (cached) {
       target.replaceChildren(element("img", { src: cached, alt: "Your profile image", className: "kl-unified-preview-image" }));
@@ -361,21 +364,22 @@ export class CloudProfileEditor {
     if (!target.querySelector("img")) target.replaceChildren(element("span", { className: "kl-cloud-skeleton", ariaHidden: "true" }));
     try {
       const blob = await this.client.media(id,undefined,this.#source?.required?{recoveryGeneration:this.#source.generation!}:undefined);
-      if (!this.#open || generation !== this.#generation || !target.isConnected) return;
-      const kind = target === this.#fields?.avatarPreview ? "avatar" : "banner";
-      if (this.#files.has(kind) || this.#removed.has(kind) || (kind === "avatar" ? this.#fields?.avatarUrl.value : this.#fields?.bannerUrl.value)) return;
+      if (!current()) return;
       const url = URL.createObjectURL(blob);
       const image = element("img", { src: url, alt: "Your profile image", className: "kl-unified-preview-image" });
       try { if (typeof image.decode === "function") await image.decode(); }
       catch (error) { URL.revokeObjectURL(url); throw error; }
-      if (!this.#open || generation !== this.#generation || !this.client.connected || this.#files.has(kind) || this.#removed.has(kind) || (kind === "avatar" ? this.#fields?.avatarUrl.value : this.#fields?.bannerUrl.value)) { URL.revokeObjectURL(url); return; }
+      if (!current()) { URL.revokeObjectURL(url); return; }
       const old = this.#previewUrls.get(key); if (old) URL.revokeObjectURL(old);
       for (const [stored, previous] of this.#previewUrls) {
         if (stored.startsWith("stored:") && stored !== `stored:${this.#current?.avatarId}` && stored !== `stored:${this.#current?.bannerId}`) {
           URL.revokeObjectURL(previous); this.#previewUrls.delete(stored);
         }
       }
-      this.#previewUrls.set(key, url); target.replaceChildren(image);
+      this.#previewUrls.set(key, url);
+      // Keep the stored preview available if the user later clears their replacement link.
+      if (this.#files.has(kind) || this.#removed.has(kind) || (kind === "avatar" ? this.#fields?.avatarUrl.value : this.#fields?.bannerUrl.value)) return;
+      target.replaceChildren(image);
       this.#fields?.renderPreviews?.();
     } catch { /* The stored media ID remains unchanged even when its preview fails. */ }
   }

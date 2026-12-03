@@ -1946,9 +1946,6 @@ button { color: inherit; }
 .kl-image-upload-setting-field { min-width: 0; display: grid; gap: 5px; color: var(--kl-muted); font-size: var(--kl-type-xs); font-weight: 750; }
 .kl-image-upload-setting-input { width: 100%; min-width: 0; }
 .kl-image-upload-privacy { display: flex; align-items: flex-start; gap: 8px; margin: 1px 0 0; color: var(--kl-muted); font-size: var(--kl-type-xs); }
-.kl-room-badge-offsets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 0 0 12px; }
-.kl-room-badge-offsets .kl-text-button { grid-column: 1 / -1; justify-self: start; }
-.kl-room-badge-advanced[data-disabled="true"] { opacity: 0.52; }
 .kl-image-upload-privacy .kl-icon { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 1px; color: var(--kl-gold); }
 .kl-inline-link { color: var(--kl-gold); text-underline-offset: 2px; }
 .kl-number-input { width: 90px; height: 44px; padding: 0 10px; border-radius: 11px; }
@@ -3933,15 +3930,6 @@ select:focus-visible {
 .kl-addon-profile-status > .kl-presence-dot { border-color: var(--kl-profile-status-ring); }
 .kl-addon-profile-status > strong { color: var(--kl-profile-text); }
 .kl-addon-profile-custom-status { min-width: 0; overflow-wrap: anywhere; }
-.kl-profile-compatibility-inline {
-  min-width: 0; min-height: 30px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 4px;
-  border: 0; border-radius: 7px; background: transparent; color: var(--kl-profile-muted); font: inherit;
-  font-size: var(--kl-type-sm); cursor: pointer;
-}
-.kl-profile-compatibility-inline:hover { background: color-mix(in srgb, var(--kl-profile-highlight), transparent 89%); color: var(--kl-profile-text); }
-.kl-profile-compatibility-inline .kl-icon { width: 14px; height: 14px; color: var(--kl-profile-highlight); }
-.kl-profile-compatibility-inline > span:nth-last-child(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kl-profile-status-divider { margin-inline: 1px; color: var(--kl-profile-border-strong); }
 .kl-addon-profile-show-avatar,
 .kl-addon-profile-show-banner { width: fit-content; min-height: 32px; margin-top: 4px; padding: 4px 9px; }
 .kl-addon-profile-avatar-note,
@@ -4116,7 +4104,6 @@ select:focus-visible {
 .kl-image-file-privacy-icon .kl-icon { width: 16px; height: 16px; }
 .kl-local-image-thumbnail { width: 54px; height: 54px; flex: 0 0 auto; object-fit: cover; border-radius: 10px; background: #09090a; }
 .kl-message-content { line-height: 1.48; unicode-bidi: plaintext; white-space: pre-wrap; }
-.kl-message-action-text { font-style: italic; }
 .kl-message-link { color: #efc56c; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor, transparent 48%); text-underline-offset: 2px; }
 .kl-message-row[data-direction="outgoing"] .kl-message-link { color: var(--kl-accent-foreground); }
 .kl-message-media { display: grid; gap: 7px; margin-top: 8px; }

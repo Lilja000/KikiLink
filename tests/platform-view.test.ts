@@ -1561,6 +1561,56 @@ describe("platform shell integration with real workspaces", () => {
     }finally{f.view.destroy();}
   });
 
+  it('keeps visit history loading when the query changes while a saved Space is being checked', async () => {
+    const owner = 72385, origin = 'https://cloud.example.test';
+    const storage = new MemoryKeyValueStorage();
+    storage.setItem('kikilink:platform:room-history:v1', JSON.stringify({ owner, items: [
+      { kind: 'space', id: 'garden', origin, at: Date.now() },
+      { kind: 'lobby', name: 'Library', space: 'X', at: Date.now() - 100 },
+    ] }));
+    const cloud = new CloudClient({ origin, memberNumber: owner, getMemberNumber: () => owner,
+      isBlocked: () => false, sendProof: vi.fn(), fetchImpl: vi.fn(async () => Response.json({}, { status: 503 })) });
+    vi.spyOn(cloud, 'connected', 'get').mockReturnValue(true);
+    vi.spyOn(cloud, 'retainEvents').mockReturnValue(() => {});
+    let releaseSpace!: () => void;
+    const pending = new Promise<void>(resolve => { releaseSpace = resolve; });
+    vi.spyOn(cloud, 'request').mockImplementation(async (_method, path) => {
+      if (path === '/v1/me') return { memberNumber: owner, features: {} };
+      if (path === '/v1/spaces/garden') {
+        await pending;
+        return { name: 'Garden', canRead: true, communityName: null };
+      }
+      throw new CloudError('unavailable', 503);
+    });
+    const f = await setup(storage, [], undefined, cloud);
+    try {
+      f.area('explore').click(); f.route('rooms').click(); f.root.querySelector<HTMLButtonElement>('#kl-rooms-history')!.click();
+      const history = f.root.querySelector<HTMLElement>('#kl-rooms-panel-history')!;
+      const input = history.querySelector<HTMLInputElement>('[aria-label="Search visit history"]')!;
+      input.focus(); input.value = 'garden'; input.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(history.querySelector('.kl-room-history-status')?.textContent).toBe('Loading visits…');
+      expect(history.querySelector('.kl-room-history-empty')).toBeNull();
+      expect(history.querySelector('.kl-room-history-results')?.getAttribute('aria-busy')).toBe('true');
+      releaseSpace();
+      await vi.waitFor(() => expect(history.querySelectorAll('.kl-room-history-row')).toHaveLength(1));
+      expect(history.querySelector('.kl-room-history-row strong')?.textContent).toBe('Garden');
+      expect(history.querySelector('.kl-room-history-status')?.textContent).toBe('1 visit');
+      expect(f.root.activeElement).toBe(input);
+    } finally { f.view.destroy(); cloud.destroy(); }
+  });
+
+  it('opens the native lobby list from empty visit history when Cloud is unavailable', async () => {
+    const f = await setup();
+    try {
+      f.area('explore').click(); f.route('rooms').click(); f.root.querySelector<HTMLButtonElement>('#kl-rooms-history')!.click();
+      const browse = f.root.querySelector<HTMLButtonElement>('.kl-room-history-empty button')!;
+      expect(browse.textContent).toBe('Explore rooms');
+      browse.click();
+      expect(f.root.querySelector('#kl-rooms-lobbies')?.getAttribute('aria-selected')).toBe('true');
+      expect(f.root.querySelector<HTMLElement>('#kl-rooms-panel-lobbies')?.hidden).toBe(false);
+    } finally { f.view.destroy(); }
+  });
+
   it('opens History actions through the existing pointer and keyboard menus, then closes on navigation', async () => {
     const f=await setup();
     try{

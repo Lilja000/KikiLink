@@ -76,10 +76,16 @@ export class FeedContentDrafts {
   this.#write([...this.#entries.filter(e=>e.key!==key),entry]);if(this.#observed&&!same(source,this.#observed))this.#held.add(key);return clone(entry);
  }
  async discard(key:string):Promise<FeedContentEntry|undefined>{this.#check();if(this.#busy.has(key))return;const entry=this.get(key);if(!entry)return;this.#write(this.#entries.filter(e=>e.key!==key));this.#held.delete(key);this.#notice.delete(key);return entry;}
- async #preflight(e:FeedContentEntry,current:()=>boolean):Promise<void>{
-  this.#check();if(!current()||this.blocked(e.key)||!this.client.connected||e.source.required&&!this.origin)throw new FeedContentError();
-  const metadata=await this.client.request<unknown>('GET','/v1/me');this.#check();if(!current())throw new Error('The original Feed request is kept after leaving this view.');
+ async #preflight(e:FeedContentEntry,current:()=>boolean):Promise<boolean>{
+  this.#check();
+  if (!current()) return false;
+  if (!this.client.connected) throw new CloudError('not_connected');
+  if (this.blocked(e.key) || e.source.required && !this.origin) throw new FeedContentError();
+  const metadata=await this.client.request<unknown>('GET','/v1/me');
+  this.#check();
+  if (!current()) return false;
   if(!object(metadata)||(e.source.required?metadata.memberNumber!==this.owner:metadata.memberNumber!==undefined&&metadata.memberNumber!==this.owner)||!same(feedContentSource(metadata),e.source)||!e.source.required&&object(metadata.directRecovery)&&metadata.directRecovery.restored===true){this.#held.add(e.key);throw new FeedContentError();}
+  return true;
  }
  async send<T>(key:string,current:()=>boolean,prepare?:(payload:Record<string,unknown>,source:FeedContentSource)=>Promise<Record<string,unknown>>):Promise<T|undefined>{
   if(this.#busy.has(key)||!current())return;this.#check();if(this.blocked(key))throw new FeedContentError();this.stage(key,this.get(key)!.data,!prepare);this.#busy.add(key);this.#render();
@@ -88,10 +94,22 @@ export class FeedContentDrafts {
    let e=this.get(key);if(!e)throw new FeedContentError();
    if(!e.pending){e.pending={operationId:crypto.randomUUID(),payload:clone(e.data),prepared:!prepare};this.#replace(e);}
    try{
-    await this.#preflight(e,current);
-    if(!e.pending.prepared){if(!prepare)throw new FeedContentError('Open the original post draft to finish its attachments.');const payload=await prepare(clone(e.pending.payload),clone(e.source));this.#check();if(!current()||this.blocked(key))throw new FeedContentError();e.pending.payload=clone(payload);e.pending.prepared=true;this.#replace(e);await this.#preflight(e,current);}
+    if (!await this.#preflight(e, current)) return;
+    if (!e.pending.prepared) {
+     if (!prepare) throw new FeedContentError('Open the original post draft to finish its attachments.');
+     const payload = await prepare(clone(e.pending.payload), clone(e.source));
+     this.#check();
+     if (!current()) return;
+     if (this.blocked(key)) throw new FeedContentError();
+     e.pending.payload = clone(payload);
+     e.pending.prepared = true;
+     this.#replace(e);
+     if (!await this.#preflight(e, current)) return;
+    }
     if(!e.pending.receipt){
-     this.#check();if(!current()||this.blocked(key))throw new FeedContentError();
+     this.#check();
+     if (!current()) return;
+     if (this.blocked(key)) throw new FeedContentError();
      const path=e.type==='post'?`/v1/feed${e.action==='create'?'':'/'+e.targetId}`:e.action==='create'?`/v1/feed/${e.postId}/comments`:`/v1/comments/${e.targetId}`;
      const method=e.action==='create'?'POST':e.action==='edit'?'PATCH':'DELETE';
      const payload=e.source.required?{...e.pending.payload,operationId:e.pending.operationId,recoveryGeneration:e.source.generation}:e.action==='delete'?undefined:e.pending.payload;
