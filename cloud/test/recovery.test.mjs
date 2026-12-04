@@ -225,6 +225,34 @@ test("Real HTTP SSE sends invalidations and expires revoked sessions; no message
   assert.equal((await reader.read()).done, true);
 });
 
+test("SSE reclaims both stream slots after normal session rotation", async (t) => {
+  const f = await fixture(t);
+  const first = await f.login(101);
+  f.advance(1);
+  const second = await f.login(101);
+  const address = await f.app.listen({ host: "127.0.0.1", port: 0 });
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const connect = (session) => fetch(address + "/v1/events", {
+    headers: { origin: f.origin, authorization: `Bearer ${session.token}` },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+  });
+  const streams = await Promise.all([connect(first), connect(second)]);
+  for (const stream of streams) assert.equal(stream.status, 200);
+  const readers = streams.map(stream => stream.body.getReader());
+  for (const reader of readers) assert.match(Buffer.from((await reader.read()).value).toString(), /event: ready/);
+  assert.equal((await connect(second)).status, 429);
+
+  let replacement;
+  for (let i = 0; i < 5; i++) {
+    f.advance(1);
+    replacement = f.auth.issueSession(101, f.origin);
+  }
+  const reconnected = await connect(replacement);
+  assert.equal(reconnected.status, 200, reconnected.status === 200 ? undefined : await reconnected.text());
+  for (const reader of readers) assert.equal((await reader.read()).done, true);
+});
+
 test("Abrupt SQLite writer SIGKILL recovers committed WAL state and discards the open transaction", async (t) => {
   const { fork } = await import("node:child_process");
   const { once } = await import("node:events");

@@ -207,6 +207,7 @@ export type GroupChatUpdate =
   | { kind: "message"; groupId: string; message: GroupMessage; incoming: boolean }
   | { kind: "group-updated"; groupId: string; group: GroupConversation }
   | { kind: "group-removed"; groupId: string }
+  | { kind: "history-pruned"; groupIds: readonly string[] }
   | { kind: "persistence"; state: GroupPersistenceState }
   | { kind: "cleared" };
 
@@ -1173,10 +1174,12 @@ export class GroupChatService {
     await this.#settleMutations();
     this.#assertBoundAccount();
     let removed = 0;
+    const updatedGroups: string[] = [];
     for (const [groupId, messages] of this.#messages) {
       const kept = messages.filter((message) => message.sentAt >= olderThan);
       removed += messages.length - kept.length;
       if (kept.length === messages.length) continue;
+      updatedGroups.push(groupId);
       const seenAt = safeNow(this.#now);
       for (const message of messages) {
         if (message.sentAt < olderThan) {
@@ -1192,6 +1195,7 @@ export class GroupChatService {
       this.#markPersistenceDirty();
       this.#clearPersistenceTimers();
       this.#flushPersistenceNow();
+      this.#notify({ kind: "history-pruned", groupIds: updatedGroups });
     }
     return removed;
   }

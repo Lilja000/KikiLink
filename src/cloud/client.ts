@@ -52,6 +52,10 @@ interface CloudSession {
   expiresAt: number;
   device?: DeviceCredential;
 }
+interface CloudResponse {
+  response: Response;
+  validate(): void;
+}
 interface CloudOptions {
   origin: string;
   memberNumber: number;
@@ -98,6 +102,7 @@ export class CloudClient {
   #sessionVersion=0;
   #pending: PendingIdentity | undefined;
   #closed = false;
+  #nativeAccountUnavailable = false;
   #lifetime = new AbortController();
   #stream: AbortController | undefined;
   #eventLeases = 0;
@@ -153,16 +158,64 @@ export class CloudClient {
         : undefined);
   }
   #check(): void {
+    if (this.#closed) throw new CloudError("account_changed");
     let current: number | undefined;
     try {
       current = this.options.getMemberNumber();
-    } catch {
+    } catch { /* The host may be between authenticated states. */ }
+    if (current === undefined || !Number.isSafeInteger(current) || current <= 0) {
+      if (!this.#nativeAccountUnavailable) this.#suspendNativeAccount();
       throw new CloudError("account_unavailable");
     }
-    if (this.#closed || current !== this.memberNumber) {
+    if (current !== this.memberNumber) {
       this.destroy();
       throw new CloudError("account_changed");
     }
+    if (this.#nativeAccountUnavailable) {
+      this.#nativeAccountUnavailable = false;
+      const epoch = this.#epoch;
+      queueMicrotask(() => this.#resumeNativeAccount(epoch));
+    }
+  }
+  #resumeNativeAccount(epoch: number): void {
+    if (epoch !== this.#epoch || this.#closed || this.#autoStopped || this.#nativeAccountUnavailable) return;
+    if (this.#session && this.#session.expiresAt > this.#now()) return;
+    const delay = this.retryDelay;
+    if (delay > 0) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshTimer = setTimeout(() => {
+        this.#refreshTimer = undefined;
+        this.#resumeNativeAccount(epoch);
+      }, delay);
+    } else {
+      void this.connect(true).catch(() => {});
+    }
+  }
+  #suspendNativeAccount(): void {
+    this.#nativeAccountUnavailable = true;
+    this.#invalidateAccountWork();
+    this.#session = undefined;
+    this.#pending = undefined;
+    this.#profileVersion++;
+    this.#inflight.clear();
+    this.#cache.clear();
+    this.stopEvents(true);
+    clearTimeout(this.#refreshTimer);
+    this.#setConnection("unavailable", "account_unavailable");
+    this.#clearMedia();
+    this.#notify("session");
+  }
+  #invalidateAccountWork(): number {
+    const epoch = ++this.#epoch;
+    this.#lifetime.abort();
+    this.#lifetime = new AbortController();
+    this.#connectTask = undefined;
+    return epoch;
+  }
+  /** Called by the host's existing authenticated-account monitor. */
+  updateNativeAccountState(): void {
+    if (!this.#nativeAccountUnavailable) return;
+    try { this.#check(); } catch { /* The account boundary is already enforced. */ }
   }
   get connected(): boolean {
     try {
@@ -259,20 +312,27 @@ export class CloudClient {
   #scheduleDeviceRecovery(error: unknown, epoch: number): void {
     // Retry only a transient failure with an existing, unexpired device grant.
     // Fresh enrollment failures must not turn into repeated BC proof traffic.
-    if (this.#closed || this.#autoStopped || !this.#deviceKey?.device || this.#deviceKey.device.expiresAt <= this.#now()) return;
+    if (this.#closed || this.#autoStopped || !this.#hasUsableDevice()) return;
     if (!(error instanceof CloudError) || !(error.status >= 500 || [408, 429].includes(error.status))) return;
     const delay = Math.max(this.retryDelay, error.retryAfterMs,
       Math.min(60000, 5000 * 2 ** Math.min(this.#refreshFailures++, 4)));
     clearTimeout(this.#refreshTimer);
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = undefined;
-      if (this.#closed || this.#autoStopped || epoch !== this.#epoch || !this.#deviceKey?.device || this.#deviceKey.device.expiresAt <= this.#now()) return;
+      if (this.#closed || this.#autoStopped || epoch !== this.#epoch || !this.#hasUsableDevice()) return;
       void this.connect(true, true).catch(() => {});
     }, delay);
   }
+  #hasUsableDevice(): boolean {
+    const device = this.#deviceKey?.device;
+    return !!device && device.expiresAt > this.#now();
+  }
+  #ensureSession(): Promise<void> | undefined {
+    if (!this.connected && !this.#autoStopped && this.#hasUsableDevice()) return this.connect(true);
+  }
   async #connect(epoch: number, automatic: boolean): Promise<void> {
     this.#checkEpoch(epoch);
-    this.#setConnection("connecting");
+    if (!this.connected) this.#setConnection("connecting");
     if (this.#deviceStore) {
       const saved = await (
         this.#deviceStore.prepare
@@ -282,8 +342,15 @@ export class CloudClient {
       this.#checkEpoch(epoch);
       if (saved === "paused" && automatic) {
         this.#autoStopped = true;
+        this.#invalidateAccountWork();
+        this.#pending = undefined;
         this.#session = undefined;
         this.#deviceKey = undefined;
+        this.#profileVersion++;
+        this.#cache.clear();
+        this.#inflight.clear();
+        this.#blocked.clear();
+        this.#clearMedia();
         clearTimeout(this.#refreshTimer);
         this.stopEvents(true);
         this.#notify("session");
@@ -292,10 +359,7 @@ export class CloudClient {
       }
       if (saved && saved !== "paused") this.#deviceKey = saved;
     }
-    if (
-      this.#deviceKey?.device &&
-      this.#deviceKey.device.expiresAt > this.#now()
-    ) {
+    if (this.#hasUsableDevice()) {
       try {
         await this.#resumeDevice(epoch);
         return;
@@ -303,6 +367,7 @@ export class CloudClient {
         this.#checkEpoch(epoch);
         if (!(error instanceof CloudError) || error.status !== 401) throw error;
         if (automatic) {
+          if (error.code !== "device_unavailable") throw error;
           // A remote sign-out must not silently turn into a new BC enrollment.
           // Explicit Connect may authorize this device again with a fresh proof.
           this.#autoStopped = true;
@@ -386,10 +451,10 @@ export class CloudClient {
       !/^[a-f0-9-]{36}$/i.test(challenge.challengeId) ||
       !/^[A-Za-z0-9_-]{43}$/.test(challenge.nonce) ||
       !Number.isSafeInteger(challenge.expiresAt) ||
-      challenge.expiresAt <= this.#now() ||
       challenge.expiresAt > this.#now() + 65000
     )
       throw new CloudError("invalid_device_challenge");
+    if (challenge.expiresAt <= this.#now()) throw new CloudError("device_challenge_expired", 503);
     const signature = await signDeviceChallenge(
       key,
       challenge.challengeId,
@@ -399,6 +464,7 @@ export class CloudClient {
       this.options.pageOrigin ?? location.origin,
     );
     this.#checkEpoch(epoch);
+    if (challenge.expiresAt <= this.#now()) throw new CloudError("device_challenge_expired", 503);
     const session = await this.request<CloudSession>(
       "POST",
       "/v1/auth/device-exchange",
@@ -410,7 +476,11 @@ export class CloudClient {
         signature,
       },
       false,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof CloudError && error.status === 401 && error.code === "device_challenge_invalid")
+        throw new CloudError("device_challenge_expired", 503);
+      throw error;
+    });
     await this.#acceptSession(session, epoch);
   }
   async #acceptSession(session: CloudSession, epoch: number): Promise<void> {
@@ -428,8 +498,6 @@ export class CloudClient {
           session.device.expiresAt > this.#now() + 30 * 86400000 + 5000))
     )
       throw new CloudError("identity_mismatch");
-    this.#refreshFailures = 0;
-    this.#session = session;this.#sessionVersion++;
     this.#pending = undefined;
     if (session.device && this.#deviceKey) {
       this.#deviceKey.device = session.device;
@@ -441,9 +509,18 @@ export class CloudClient {
         });
       this.#checkEpoch(epoch);
     }
-    this.#setConnection("connected");
-    this.#notify("session");
-    if (this.#eventLeases > 0) this.startEvents();
+    this.#refreshFailures = 0;
+    const previous = this.#session;
+    const routineRenewal = previous && previous.expiresAt > this.#now() &&
+      session.device && previous.device?.id === session.device.id;
+    const resumeEvents = !routineRenewal && (this.#stream !== undefined || this.#eventLeases > 0);
+    if (previous && previous.device?.id !== session.device?.id) this.#invalidateAccountWork();
+    if (!routineRenewal) this.stopEvents(true);
+    this.#session = session;
+    this.#sessionVersion++;
+    if (this.#connectionState !== "connected") this.#setConnection("connected");
+    if (!routineRenewal) this.#notify("session");
+    if (resumeEvents) this.startEvents();
     clearTimeout(this.#refreshTimer);
     const remaining = session.expiresAt - this.#now();
     if (session.device)
@@ -584,14 +661,12 @@ export class CloudClient {
     authenticated = true,
     signal?: AbortSignal,
   ): Promise<T> {
-    const epoch = this.#epoch;
-    const response = await this.#response(method, path, body, authenticated, signal);
-    this.#check();
-    if (epoch !== this.#epoch) throw new CloudError("session_changed");
+    const { response, validate } = await this.#response(method, path, body, authenticated, signal);
+    validate();
     let value: T;
     if (response.status !== 204) {
       const bytes = await this.#boundedBody(response, 512 * 1024, signal);
-      this.#checkEpoch(epoch);
+      validate();
       try { value = JSON.parse(new TextDecoder().decode(bytes)) as T; }
       catch { throw new CloudError("invalid_response"); }
     } else value = undefined as T;
@@ -633,13 +708,16 @@ export class CloudClient {
       throw new CloudError("invalid_path");
     if (!(body instanceof Blob) || !body.size) throw new CloudError("invalid_upload");
     if (options.signal?.aborted) throw new CloudError("request_cancelled");
+    const epoch = this.#epoch;
+    const recovery = this.#ensureSession();
+    if (recovery) await recovery;
+    this.#checkEpoch(epoch);
     if (!this.connected || this.#autoStopped) throw new CloudError("authentication_required", 401);
     if (this.#now() < this.#retryAt) throw new CloudError("cloud_temporarily_unavailable", 503);
     const controller = new AbortController();
     this.#uploads.add(controller);
     const signal = AbortSignal.any([this.#lifetime.signal, controller.signal,
       ...(options.signal ? [options.signal] : [])]);
-    const epoch = this.#epoch;
     let acquired = false;
     try {
       const waiting = this.#acquireRequest(signal);
@@ -671,7 +749,6 @@ export class CloudClient {
           try {
             this.#checkEpoch(epoch);
             if (signal.aborted) throw new CloudError("request_cancelled");
-            if (!this.connected) throw new CloudError("authentication_required", 401);
             return true;
           } catch (error) { finish(error); return false; }
         };
@@ -704,7 +781,10 @@ export class CloudClient {
           if (xhr.status < 200 || xhr.status >= 300) {
             const code = value && typeof value === "object" && "error" in value && typeof value.error === "string"
               ? value.error : "cloud_request_failed";
-            if (xhr.status === 401 && this.#session === session) this.#rejectSession(session, path);
+            if (xhr.status === 401) {
+              if (this.#session !== session) { finish(new CloudError("session_changed")); return; }
+              this.#rejectSession(session, path);
+            }
             if (xhr.status >= 500) this.#failure();
             const retry = xhr.getResponseHeader("Retry-After");
             const delay = retry === null ? 0 : /^\d+$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.#now();
@@ -737,7 +817,8 @@ export class CloudClient {
     body: unknown,
     authenticated: boolean,
     callerSignal?: AbortSignal,
-  ): Promise<Response> {
+    imageRead = false,
+  ): Promise<CloudResponse> {
     this.#check();
     if (callerSignal?.aborted) throw new CloudError("request_cancelled");
     if (
@@ -748,18 +829,16 @@ export class CloudClient {
       new URL(path, this.#origin).origin !== new URL(this.#origin).origin
     )
       throw new CloudError("invalid_path");
-    if (
-      authenticated &&
-      !this.connected &&
-      this.#deviceKey?.device &&
-      !this.#autoStopped
-    )
-      await this.connect(true);
+    const requestEpoch = this.#epoch;
+    const recovery = authenticated ? this.#ensureSession() : undefined;
+    if (recovery) await recovery;
+    this.#checkEpoch(requestEpoch);
     if (authenticated && !this.connected)
       throw new CloudError("authentication_required", 401);
     if (this.#now() < this.#retryAt)
       throw new CloudError("cloud_temporarily_unavailable", 503);
-    const requestEpoch = this.#epoch;
+    // Image and profile endpoints can fail independently of message delivery.
+    const countsForBreaker = !imageRead && requestClass(method, path) !== "display";
     const raw = body instanceof Blob;
     const headers: Record<string, string> = {};
     if (body !== undefined)
@@ -768,12 +847,15 @@ export class CloudClient {
     const queuedSignal = callerSignal ? AbortSignal.any([lifetime, callerSignal]) : lifetime;
     const waiting = this.#acquireRequest(queuedSignal, method, path);
     if (waiting) await waiting;
-    try {
+    const requestSession = this.#session;
+    const validate = () => {
       this.#checkEpoch(requestEpoch);
       if (queuedSignal.aborted) throw new CloudError("request_cancelled");
+    };
+    try {
+      validate();
       const signal = AbortSignal.any([queuedSignal, AbortSignal.timeout(raw ? 20000 : 8000)]);
       if (authenticated && !this.connected) throw new CloudError("authentication_required", 401);
-      const requestSession = this.#session;
       if (authenticated && requestSession) headers.Authorization = `Bearer ${requestSession.token}`;
       const response = await this.#fetch(this.#origin + path, {
         method,
@@ -787,7 +869,8 @@ export class CloudClient {
           ? { body: raw ? body : JSON.stringify(body) }
           : {}),
       });
-      this.#checkEpoch(requestEpoch);
+      try { validate(); }
+      catch (error) { void response.body?.cancel().catch(() => {}); throw error; }
       if (!response.ok) {
         let code = "cloud_request_failed";
         try {
@@ -798,25 +881,26 @@ export class CloudClient {
         } catch {
           /* Bounded generic error. */
         }
-        this.#checkEpoch(requestEpoch);
+        validate();
         if (response.status === 401 && authenticated) {
           if (this.#session !== requestSession) throw new CloudError("session_changed");
           this.#rejectSession(requestSession, path);
         }
-        if (response.status >= 500) this.#failure();
+        if (countsForBreaker && response.status >= 500) this.#failure();
         const retryAfter = response.headers.get("Retry-After");
         const retryDelay = retryAfter === null ? 0 : /^\d+$/.test(retryAfter)
           ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - this.#now();
         throw new CloudError(code, response.status,
           Number.isFinite(retryDelay) ? Math.max(0, Math.min(retryDelay, 86_400_000)) : 0);
       }
-      this.#failures = 0;
+      if (countsForBreaker) this.#failures = 0;
       if (authenticated) this.#authenticated(path);
-      return response;
+      return { response, validate };
     } catch (error) {
       if (callerSignal?.aborted) throw new CloudError("request_cancelled");
       if (error instanceof CloudError) throw error;
-      this.#failure();
+      validate();
+      if (countsForBreaker) this.#failure();
       throw new CloudError("cloud_temporarily_unavailable", 503);
     } finally {
       this.#activeRequests--;
@@ -961,9 +1045,13 @@ export class CloudClient {
   }
   async media(assetId: string, reportId?: MediaReportScope, options?: { fresh?: boolean; recoveryGeneration?: string }): Promise<Blob> {
     this.#check();
-    if (!this.connected) throw new CloudError("not_connected");
     const generation = options?.recoveryGeneration;
     if (generation !== undefined && !/^[a-f0-9]{32}$/u.test(generation)) throw new CloudError('invalid_recovery_generation');
+    const epoch = this.#epoch;
+    const recovery = this.#ensureSession();
+    if (recovery) await recovery;
+    this.#checkEpoch(epoch);
+    if (!this.connected) throw new CloudError("not_connected");
     const key = `${this.#epoch}:${mediaReportKey(reportId)}:${assetId}:${generation ?? ''}`;
     const cached = this.#mediaCache.get(key);
     if (!options?.fresh && cached && this.#now() - cached.at < 300000) {
@@ -1009,7 +1097,6 @@ export class CloudClient {
   }
   async #invitationImage(path: string, invitedAt: number, generation?: string): Promise<Blob> {
     this.#check();
-    if (!this.connected) throw new CloudError("not_connected");
     if (!Number.isSafeInteger(invitedAt) || invitedAt <= 0) throw new CloudError("invalid_invitation");
     if (generation !== undefined && !/^[a-f0-9]{32}$/u.test(generation)) throw new CloudError("invalid_recovery_generation");
     const query = new URLSearchParams({ invitedAt: String(invitedAt) });
@@ -1035,14 +1122,13 @@ export class CloudClient {
     return this.#readImage(path, generation);
   }
   async #readImage(path: string, generation?: string): Promise<Blob> {
-    const epoch = this.#epoch;
-    const response = await this.#response("GET", path, undefined, true);
+    const { response, validate } = await this.#response("GET", path, undefined, true, undefined, true);
+    validate();
     if (generation && response.headers.get('x-recovery-generation') !== generation) throw new CloudError('recovery_generation_required', 409);
     if (response.headers.get("content-type")?.split(";")[0] !== "image/webp")
       throw new CloudError("invalid_image");
     const bytes = await this.#boundedBody(response, 3 * 1024 ** 2);
-    this.#check();
-    if (epoch !== this.#epoch) throw new CloudError("session_changed");
+    validate();
     return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "image/webp" });
   }
   retainEvents(): () => void {
@@ -1050,7 +1136,7 @@ export class CloudClient {
     return () => { this.#eventLeases = Math.max(0, this.#eventLeases - 1); if (!this.#eventLeases) this.stopEvents(); };
   }
   startEvents(): void {
-    if (!this.connected || this.#stream) return;
+    if (this.#autoStopped || !this.connected || this.#stream) return;
     const controller = new AbortController();
     this.#stream = controller;
     void this.#events(controller);
@@ -1146,11 +1232,15 @@ export class CloudClient {
     for (const controller of this.#uploads) controller.abort();
     this.#autoStopped = true;
     clearTimeout(this.#refreshTimer);
+    // Discard any older automatic renewal before starting the sign-out request.
+    const logoutEpoch = this.#invalidateAccountWork();
+    this.#pending = undefined;
+    this.stopEvents(true);
     try {
       // An expired access token must not leave a still-valid device grant behind.
       // This uses the saved signature only and never starts another native proof.
       if (!this.connected && this.#deviceKey?.device){
-        await this.#resumeDevice(this.#epoch);logoutVersion=this.#sessionVersion;
+        await this.#resumeDevice(logoutEpoch);logoutVersion=this.#sessionVersion;
       }
       if (this.connected) {
         if(review)await preflightAccountControl(this,review,()=>!this.#closed&&logoutVersion===this.#sessionVersion);
@@ -1164,9 +1254,7 @@ export class CloudClient {
     } finally {
      if(!this.#closed&&logoutVersion===this.#sessionVersion&&this.memberNumber===logoutOwner){
       clearTimeout(this.#refreshTimer);
-      const cleanupEpoch=++this.#epoch;
-      this.#lifetime.abort();
-      this.#lifetime = new AbortController();
+      const cleanupEpoch=this.#invalidateAccountWork();
       this.#session = undefined;
       this.#pending = undefined;
       this.#deviceKey = undefined;

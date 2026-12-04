@@ -97,6 +97,7 @@ try {
       window.ChatRoomData = ${JSON.stringify(person.room ? { Name: person.room, Space: "MainHall", Visibility: ["All"] } : null)};
       window.ChatRoomCharacter = ${person.room ? "[Player]" : "[]"}; window.ChatRoomCharacterDrawlist = ChatRoomCharacter;
       window.ServerPlayerIsInChatRoom = () => ${Boolean(person.room)}; window.ServerIsLoggedIn = () => true;
+      window.ServerSocket = { connected: true, on() {}, off() {} };
       window.ServerPlayerExtensionSettingsSync = () => {}; window.ServerAccountBeep = () => {};
       window.ServerAccountQueryResult = () => {}; window.ChatRoomMessage = () => {}; window.ServerSendBeepMessage = () => {};
       window.FriendListBeepLog = []; window.ActivityFemale3DCG = []; window.AssetGroup = []; window.GameVersion = "R131";

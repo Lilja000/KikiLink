@@ -1,5 +1,6 @@
 import { bcTrafficAudit, resetBCTrafficAudit } from "../bc/traffic-audit";
 import { BCAdapter } from "../bc/adapter";
+import { authenticatedMemberNumber } from "../bc/authenticated-member";
 import { LinkChatModule } from "../modules/link-chat/link-chat-module";
 import { LinkReactionsModule } from "../modules/link-reactions/link-reactions-module";
 import {
@@ -46,7 +47,8 @@ export class KikiLinkApp {
     if (mismatch) {
       const host = document.querySelector<HTMLElement>("#kikilink-root");
       if (host) host.hidden = true;
-      if (event?.type === "pointerdown" || event?.type === "keydown") {
+      if (host && (event?.type === "pointerdown" || event?.type === "keydown") &&
+          event.composedPath().includes(host)) {
         if (event.cancelable) event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -90,6 +92,7 @@ export class KikiLinkApp {
     this.#desiredMemberNumber = authenticatedMemberNumber();
     window.addEventListener("focus", this.#handleAccountBoundary);
     window.addEventListener("pageshow", this.#handleAccountBoundary);
+    document.addEventListener("visibilitychange", this.#handleAccountBoundary);
     document.addEventListener("pointerdown", this.#handleAccountBoundary, true);
     document.addEventListener("keydown", this.#handleAccountBoundary, true);
     // Account changes are rare and already have an immediate startup boundary. A one-second
@@ -104,6 +107,7 @@ export class KikiLinkApp {
     this.#started = false;
     window.removeEventListener("focus", this.#handleAccountBoundary);
     window.removeEventListener("pageshow", this.#handleAccountBoundary);
+    document.removeEventListener("visibilitychange", this.#handleAccountBoundary);
     document.removeEventListener("pointerdown", this.#handleAccountBoundary, true);
     document.removeEventListener("keydown", this.#handleAccountBoundary, true);
     if (this.#accountMonitorTimer !== undefined) clearInterval(this.#accountMonitorTimer);
@@ -125,6 +129,7 @@ export class KikiLinkApp {
   #monitorAccount(): void {
     const memberNumber = authenticatedMemberNumber();
     if (memberNumber === this.#desiredMemberNumber && memberNumber === this.#activeMemberNumber) {
+      this.#linkChat.updateCloudNativeAccount();
       const host = document.querySelector<HTMLElement>("#kikilink-root");
       if (host) host.hidden = false;
       return;
@@ -213,12 +218,22 @@ export class KikiLinkApp {
       version: this.version,
     });
 
+    // Login can change during module startup. Dispose stale modules before attaching the BC
+    // adapter or revealing their account data, even if the account monitor has not run yet.
+    const currentMember = authenticatedMemberNumber();
+    const host = document.querySelector<HTMLElement>("#kikilink-root");
+    if (!this.#started || currentMember !== memberNumber || this.#desiredMemberNumber !== memberNumber) {
+      if (host) host.hidden = true;
+      if (this.#started) this.#desiredMemberNumber = currentMember;
+      await this.#deactivateAccount();
+      return;
+    }
+
     this.#activeMemberNumber = memberNumber;
     this.#startupFailure = undefined;
     this.#adapterStart = this.#adapter.start().catch((error: unknown) => {
       this.#logger.error("Bondage Club connection failed", error);
     });
-    const host = document.querySelector<HTMLElement>("#kikilink-root");
     if (host) host.hidden = false;
     this.#logger.info(`KikiLink ${this.version} ready`);
   }
@@ -295,36 +310,5 @@ export class KikiLinkApp {
 async function waitForAuthenticatedPlayer(keepWaiting: () => boolean): Promise<void> {
   while (keepWaiting() && authenticatedMemberNumber() === undefined) {
     await new Promise<void>((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-function authenticatedMemberNumber(): number | undefined {
-  if (
-    typeof document === "undefined" ||
-    document.body === null ||
-    typeof Player !== "object" ||
-    Player === null ||
-    !Number.isSafeInteger(Player.MemberNumber) ||
-    Player.MemberNumber <= 0
-  ) {
-    return undefined;
-  }
-  try {
-    if (typeof ServerIsLoggedIn === "function") {
-      if (!ServerIsLoggedIn()) return undefined;
-      // LianChat initializes its account DB after LoginResponse. Waiting for this object gives us
-      // the same boundary and prevents an empty local snapshot from winning before BC has loaded
-      // the authenticated account's ExtensionSettings.
-      if (
-        typeof Player.ExtensionSettings !== "object" ||
-        Player.ExtensionSettings === null ||
-        Array.isArray(Player.ExtensionSettings)
-      ) {
-        return undefined;
-      }
-    }
-    return Player.MemberNumber;
-  } catch {
-    return undefined;
   }
 }

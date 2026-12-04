@@ -803,3 +803,42 @@ it("mark-all persists incoming read markers, queues Cloud read cursors, and keep
   await reloaded.captureCloud({ ...incoming, content: "Arrived later" }, { id: "cloud-11", cloudId: "c11", cloudSequence: 11 }, false);
   expect(await reloaded.totalUnread()).toBe(1);
 });
+
+it("marks old formatted previews as read without waiting on the same mutation barrier", async () => {
+  const { service, repository } = setup();
+  const incoming = { direction: "incoming" as const, peerNumber: 202, peerName: "Friend", content: `Legacy text${WCE_LIKO_MAT_SUFFIX}`,
+    sentAt: Date.now(), includeRoom: false };
+  await repository.putConversation({ ...incoming, lastMessage: incoming.content, lastMessageAt: incoming.sentAt,
+    lastDirection: "incoming", unread: 1, pinned: false, draft: "Keep the draft" });
+  await repository.addMessage({ ...incoming, id: "legacy", read: false });
+  const markAll = service.markAllRead();
+  const arrival = service.capture({ ...incoming, content: "Arrived after mark-all", sentAt: incoming.sentAt + 1 }, false);
+  await Promise.all([markAll, arrival]);
+  expect(await repository.getMessages(202)).toMatchObject([{ content: "Legacy text", read: true },
+    { content: "Arrived after mark-all", read: false }]);
+  expect(await service.getConversation(202)).toMatchObject({ unread: 1, draft: "Keep the draft" });
+}, 1_000);
+
+it("marks paged Cloud history read without restoring a pruned local record", async () => {
+  const { service, repository, settings } = setup();
+  const sentAt = Date.now() - (settings.getSection("linkChat").retentionDays + 1) * 86_400_000;
+  await service.restoreCloud({ direction: "incoming", peerNumber: 202, peerName: "Friend", content: "Older history", sentAt,
+    includeRoom: false }, { id: "cloud-old", cloudId: "c10", cloudSequence: 10 }, false, undefined, true);
+  expect(await service.prune()).toBe(1);
+  expect(await repository.getMessages(202)).toEqual([]);
+  expect(await service.getMessages(202)).toMatchObject([{ id: "cloud-old", read: false }]);
+  await service.markAllRead();
+  expect(await repository.getMessages(202)).toEqual([]);
+  expect(await service.getMessages(202)).toMatchObject([{ id: "cloud-old", read: true }]);
+});
+
+it("keeps the existing native name and attachment preview when repairing chat retention", async () => {
+  const { service, repository } = setup();
+  const sentAt = Date.now();
+  await repository.addMessage({ id: "image", direction: "incoming", peerNumber: 202, peerName: "202", content: "",
+    sentAt, includeRoom: false, read: false, cloudMediaIds: ["image"] });
+  await repository.putConversation({ peerNumber: 202, peerName: "Known friend", lastMessage: "", lastMessageAt: 1,
+    lastDirection: "incoming", unread: 0, pinned: false, draft: "" });
+  await service.prune();
+  expect(await service.getConversation(202)).toMatchObject({ peerName: "Known friend", lastMessage: "Image", unread: 1 });
+});

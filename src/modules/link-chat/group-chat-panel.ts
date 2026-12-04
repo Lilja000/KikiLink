@@ -1,7 +1,7 @@
 import type { PeoplePickerRequest } from "./people-picker";
 import type { BCAdapter } from "../../bc/adapter";
 import { nativeFriendSnapshotIsFresh } from "../../bc/friend-state";
-import { focusedElement as getFocusedElement } from "../../utils/dom";
+import { focusedElement as getFocusedElement, reconcileChildren } from "../../utils/dom";
 import type { PresenceSnapshot } from "../../core/types";
 import type { LinkPresenceService } from "../link-presence/link-presence-service";
 import { kikiIcon } from "./icons";
@@ -9,6 +9,7 @@ import { syncDateSeparators } from "./date-separators";
 import { bindClockText } from "../../core/time-format";
 import { appendFormattedText, TEXT_FORMAT_HINT } from "./text-format";
 import { parseMessageLinks } from "./media";
+import { knownChatPeerName } from "./chat-service";
 import {
   GROUP_MESSAGE_MAX_CONTENT,
   GROUP_TITLE_MAX_CHARS,
@@ -1751,15 +1752,14 @@ export class GroupChatPanel {
       this.#messageLog.insertBefore(fragment, this.#messageLog.firstChild);
       this.#messageLog.scrollTop += this.#messageLog.scrollHeight - oldHeight;
     } else {
-      const desiredSet = new Set(desiredIds);
-      for (const [messageId, item] of existing) {
-        if (!desiredSet.has(messageId)) item.remove();
-      }
-      const fragment = document.createDocumentFragment();
+      const children: Node[] = [];
       for (const message of visibleMessages) {
-        fragment.append(existing.get(groupMessageKey(message)) ?? this.#createMessageNode(group, message));
+        const row = existing.get(groupMessageKey(message));
+        const divider = row?.previousElementSibling;
+        if (divider?.classList.contains("kl-date-separator")) children.push(divider);
+        children.push(row ?? this.#createMessageNode(group, message));
       }
-      this.#messageLog.replaceChildren(fragment);
+      reconcileChildren(this.#messageLog, children);
     }
     syncDateSeparators(this.#messageLog);
     if (shouldFollowNewest) this.#messageLog.scrollTop = this.#messageLog.scrollHeight;
@@ -1776,7 +1776,7 @@ export class GroupChatPanel {
     item.dataset.messageTime = String(message.sentAt);
     item.dataset.messageKey = groupMessageKey(message);
     item.dataset.groupMemberNumber = String(message.senderNumber);
-    const memberName = this.#memberName(group, message.senderNumber);
+    const memberName = this.#memberName(group, message.senderNumber, message.senderName);
     const relayed = message.relayedByCreator === group.creatorNumber;
     const author = message.direction === "outgoing" ? "You" : memberName;
     const authorTarget = this.#memberProfileTarget(
@@ -2159,6 +2159,10 @@ export class GroupChatPanel {
       return;
     }
     this.#renderSidebar();
+    if (update.kind === "history-pruned") {
+      if (this.#currentGroupId && update.groupIds.includes(this.#currentGroupId)) this.#renderActiveGroup(false);
+      return;
+    }
     if (update.kind === "group-removed") {
       this.#failedSends.delete(update.groupId);
       if (this.#menuGroupId === update.groupId) this.#closeGroupActionMenu(true);
@@ -2661,14 +2665,16 @@ export class GroupChatPanel {
     }
   }
 
-  #memberName(group: GroupConversation, memberNumber: number): string {
-    const stored = group.memberNames[String(memberNumber)]?.trim();
+  #memberName(group: GroupConversation, memberNumber: number, historicalName?: string): string {
+    const stored = knownChatPeerName(memberNumber, group.memberNames[String(memberNumber)]);
     if (stored) return stored;
     try {
-      return this.adapter.getMemberName(memberNumber).trim() || `Member ${memberNumber}`;
+      const native = knownChatPeerName(memberNumber, this.adapter.getMemberName(memberNumber));
+      if (native) return native;
     } catch {
-      return `Member ${memberNumber}`;
+      // The room may no longer be loaded when an older message is rendered.
     }
+    return knownChatPeerName(memberNumber, historicalName) ?? `Member ${memberNumber}`;
   }
 
   #clearPaneFeedback(): void {

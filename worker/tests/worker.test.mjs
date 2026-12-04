@@ -355,7 +355,77 @@ test("rejects short and long bodies, then streams an exact body without forwardi
   }
 });
 
-async function uploadRequest(env, bytes, declaredLength) {
+test("cancels the upload and releases both leases when Catbox stops reading early", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "FixedLengthStream");
+  Object.defineProperty(globalThis, "FixedLengthStream", {
+    configurable: true,
+    value: class {
+      constructor() {
+        const { readable, writable } = new TransformStream();
+        this.readable = readable;
+        this.writable = writable;
+      }
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "FixedLengthStream", previous);
+    else delete globalThis.FixedLengthStream;
+  });
+  const releases = [];
+  const namespace = {
+    idFromName: (name) => name,
+    get: (name) => ({
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/release") releases.push(name);
+        return Response.json({ ok: true });
+      },
+    }),
+  };
+  const limiter = { limit: async () => ({ success: true }) };
+  const env = {
+    UPLOADS_ENABLED: "true",
+    RELAY_CANONICAL_ORIGIN: "https://relay.example",
+    TURNSTILE_SITE_KEY: "site-key",
+    TURNSTILE_SECRET: "s".repeat(32),
+    IP_HASH_SECRET: "h".repeat(32),
+    UPLOAD_SESSIONS: namespace,
+    GLOBAL_UPLOAD_LEDGER: namespace,
+    SESSION_RATE_LIMITER: limiter,
+    UPLOAD_RATE_LIMITER: limiter,
+  };
+
+  for (const upstreamFails of [false, true]) {
+    let beginForwarding;
+    const started = new Promise((resolve) => { beginForwarding = resolve; });
+    const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+      beginForwarding(init);
+      if (upstreamFails) throw new Error("Catbox connection closed");
+      return new Response("Unavailable", { status: 503 });
+    });
+    let bodyCancelled = false;
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(ascii(`RIFFxxxxWEBP${"x".repeat(52)}`)); },
+      cancel() { bodyCancelled = true; },
+    });
+    const controller = new AbortController();
+    const operation = uploadRequest(env, body, 128, controller.signal);
+    const forwarding = await started;
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(forwarding.signal.aborted, true);
+      assert.equal(bodyCancelled, true);
+      assert.equal((await operation).status, 502);
+      assert.deepEqual(releases.splice(0).sort(), ["global-v1", "sessions-v1"]);
+    } finally {
+      controller.abort();
+      await forwarding.body.cancel().catch(() => undefined);
+      await operation;
+      fetch.mock.restore();
+    }
+  }
+});
+
+async function uploadRequest(env, bytes, declaredLength, signal) {
   return worker.fetch(
     new Request("https://relay.example/v1/upload", {
       method: "POST",
@@ -370,6 +440,7 @@ async function uploadRequest(env, bytes, declaredLength) {
       },
       body: bytes,
       duplex: "half",
+      signal,
     }),
     env,
     context,

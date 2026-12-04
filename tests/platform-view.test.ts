@@ -147,7 +147,8 @@ describe("platform shell integration with real workspaces", () => {
     try {
       f.area("chat").click();
       expect(animate).toHaveBeenCalledExactlyOnceWith(
-        [{ opacity: .6 }, { opacity: 1 }], { duration: 140, easing: "ease-out" },
+        [{ opacity: .88, translate: "0 2px" }, { opacity: 1, translate: "none" }],
+        { duration: 125, easing: "ease-out" },
       );
       f.route("direct").click();
       f.settings.update(draft => { draft.ui.timeFormat = "24-hour"; });
@@ -170,6 +171,54 @@ describe("platform shell integration with real workspaces", () => {
       }) as MediaQueryList);
       f.area("explore").click();
       expect(animate).toHaveBeenCalledTimes(3);
+    } finally { f.view.destroy(); }
+  });
+
+  it("restores the saved screen without visiting a different remembered workspace first", async () => {
+    const storage = new MemoryKeyValueStorage();
+    storage.setItem("kikilink:launcher:last-section:v1", "home");
+    storage.setItem("kikilink:platform:last-route:v1", "news");
+    const writes = vi.spyOn(storage, "setItem");
+    const f = await setup(storage);
+    try {
+      expect(f.route("news").getAttribute("aria-current")).toBe("page");
+      expect(writes).not.toHaveBeenCalledWith("kikilink:platform:last-route:v1", "home");
+    } finally { f.view.destroy(); }
+  });
+
+  it.each([["openActivities", "activities"], ["openRoster", "roster"]] as const)(
+    "%s opens immediately and a later navigation wins over the pending refresh", async (open, workspace) => {
+      const f = await setup();
+      const panel = f.root.querySelector<HTMLElement>(".kl-panel")!;
+      let finishRefresh!: () => void;
+      vi.spyOn(f.view, "refresh").mockReturnValue(new Promise<void>(resolve => { finishRefresh = resolve; }));
+      try {
+        f.view[open]();
+        expect(panel.dataset.workspace).toBe(workspace);
+        f.area("home").click();
+        finishRefresh();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(panel.dataset.workspace).toBe("home");
+      } finally { finishRefresh(); f.view.destroy(); }
+    },
+  );
+
+  it("leaves Escape in a workspace dialog to the dialog instead of closing KikiLink", async () => {
+    const f = await setup();
+    const panel = f.root.querySelector<HTMLElement>(".kl-panel")!;
+    const dialog = document.createElement("dialog");
+    const button = document.createElement("button");
+    dialog.append(button);
+    panel.querySelector(".kl-workspace")!.append(dialog);
+    dialog.showModal();
+    const escape = () => new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    try {
+      button.dispatchEvent(escape());
+      expect(panel.hidden).toBe(false);
+      dialog.close();
+      panel.dispatchEvent(escape());
+      expect(panel.hidden).toBe(true);
     } finally { f.view.destroy(); }
   });
 

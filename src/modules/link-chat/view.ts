@@ -180,6 +180,7 @@ import {
 } from "../../storage/device-gallery-store";
 import {
   conversationDisplayName,
+  knownChatPeerName,
   galleryMediaProvider,
   type ChatService,
 } from "./chat-service";
@@ -1008,10 +1009,11 @@ export class LinkChatView {
       active: peer => this.isActiveConversation(peer),
       changed: (peer, message) => {
         if (!this.#mounted) return;
-        if (message && this.#activePeer === peer) {
-          if (!this.#patchMessageMetadata(message)) this.#appendMessage(message);
+        if (peer !== undefined && this.#activePeer === peer) {
+          if (message && this.#messageRenderPeer === peer) {
+            if (!this.#patchMessageMetadata(message)) this.#appendMessage(message);
+          } else void this.#renderMessages(peer, false);
         }
-        else if (peer !== undefined && this.#activePeer === peer) void this.#renderMessages(peer, false);
         void this.refresh();
       },
       incoming: message => {
@@ -2083,6 +2085,8 @@ export class LinkChatView {
   #typingStopTimer: ReturnType<typeof setTimeout> | undefined;
   #messageRenderLimit = 120;
   #messageRenderPeer: number | undefined;
+  #messageRenderRequest = 0;
+  #messageLiveRevision = 0;
   #loadingOlderMessages = false;
   readonly #renderedMessageIds = new Set<string>();
   readonly #remoteImageRenderTokens = new WeakMap<HTMLElement, number>();
@@ -2995,26 +2999,23 @@ export class LinkChatView {
       requested = this.#cloud ? "communities" : "discover";
     const savedAreaHidden = savedRoute && platformAreaHidden(platformDestination(savedRoute).area, settings.ui.hiddenTabs);
     if (savedAreaHidden) requested = "home";
-    const savedRoomsMode = this.#lastRoomsMode;
-    const opening = this.#openPanel(this.#availableWorkspace(requested, settings));
-    // Restore the saved route before history refresh yields to user navigation.
-    // A slow repository must not send a newer selection back to the saved screen.
     if (savedRoute && !savedAreaHidden && visiblePlatformDestinations({ route: savedRoute, hiddenTabs: settings.ui.hiddenTabs,
-      activitiesEnabled: settings.linkActivities.enabled, hasCloud: Boolean(this.#cloud) }).some(item => item.id === savedRoute)) {
-      if (savedRoute === "rooms") this.#openRooms(savedRoomsMode);
-      else this.#activatePlatformRoute(savedRoute);
+      activitiesEnabled: settings.linkActivities.enabled, hasCloud: Boolean(this.#cloud) }).some(item => item.id === savedRoute && !item.action)) {
+      await this.#openPanel(savedRoute === "home" ? "home" : () => this.#activatePlatformRoute(savedRoute));
+      return;
     }
-    await opening;
+    await this.#openPanel(this.#availableWorkspace(requested, settings));
   }
 
-  async #openPanel(view: WorkspaceView): Promise<void> {
+  async #openPanel(view: WorkspaceView | (() => void)): Promise<void> {
     if (this.#panel.hidden) this.#motionRoute = undefined;
     this.#launcherMenu.close(false);
     this.#panel.hidden = false;
     this.#refreshVisibleUserCount();
     this.#positionPanel();
     this.#launcher.setAttribute("aria-expanded", "true");
-    if (view === "settings") this.#openSettings();
+    if (typeof view === "function") view();
+    else if (view === "settings") this.#openSettings();
     else this.#showWorkspace(view);
     if (view === "roster") this.#renderRoster();
     if (view === "room") this.#showRoomSubView(this.#roomSubView);
@@ -3133,9 +3134,9 @@ export class LinkChatView {
     const existing = await this.service.getConversation(memberNumber);
     if (intent !== this.#directSelectionIntent || guard && !guard.canOpen()) return;
     const name =
-      this.adapter.getMemberNickname(memberNumber) ||
-      existing?.peerName ||
-      memberName?.trim() ||
+      knownChatPeerName(memberNumber, this.adapter.getMemberNickname(memberNumber)) ??
+      knownChatPeerName(memberNumber, existing?.peerName) ??
+      knownChatPeerName(memberNumber, memberName) ??
       this.adapter.getMemberName(memberNumber);
     await this.service.ensureConversation(memberNumber, name);
     if (intent !== this.#directSelectionIntent || guard && !guard.canOpen()) return;
@@ -3145,11 +3146,11 @@ export class LinkChatView {
   }
 
   openActivities(): void {
-    void this.#openPanel(this.#workspaceView).then(() => this.#openActivities());
+    void this.#openPanel(() => this.#openActivities());
   }
 
   openRoster(): void {
-    void this.#openPanel(this.#workspaceView).then(() => this.#openRoster());
+    void this.#openPanel(() => this.#openRoster());
   }
 
   onRosterSync(result: RosterSyncResult): void {
@@ -3516,6 +3517,7 @@ export class LinkChatView {
     }
     this.#showWorkspace("home", false);
     this.#panel.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
       const target = event.target;
       const editing =
         target instanceof HTMLInputElement ||
@@ -3525,18 +3527,19 @@ export class LinkChatView {
       if (
         (event.key.toLocaleLowerCase() === "k" && (event.ctrlKey || event.metaKey) ||
           this.#platformUi && event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey) &&
-        !event.isComposing && !editing
+        !editing
       ) {
         event.preventDefault();
         this.#openFinder();
         return;
       }
-      if (event.key === "Escape" && !this.#profileMenu.hidden) {
+      // Native Escape handling and a dialog's cancel event must run before the panel closes.
+      if (event.key !== "Escape" || target instanceof Element && target.closest("dialog[open]")) return;
+      if (!this.#profileMenu.hidden) {
         this.#closeProfileMenu();
         return;
       }
       if (
-        event.key === "Escape" &&
         !this.#newChatDialog.open &&
         !this.#finderDialog.open &&
         !this.#presenceDialog.open &&
@@ -3834,8 +3837,7 @@ export class LinkChatView {
       case "lobbies":
       case "current-room":
       case "presets":
-        this.#showWorkspace("room");
-        this.#showRoomSubView(route === "lobbies" ? "lobbies" : route === "presets" ? "presets" : "current"); return;
+        this.#openRooms(route === "current-room" ? "current" : route); return;
       case "profile":
         if (this.#presenceDialog.open) { this.#openPresenceDialog(); return; }
         if (this.#addonProfileDialog.open) this.#addonProfileDialog.close();
@@ -3880,7 +3882,10 @@ export class LinkChatView {
     this.#cancelPageAnimation();
     if (previous === undefined || this.#host.dataset.reducedMotion === "true" ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    this.#pageAnimation = this.#workspace.animate?.([{ opacity: .6 }, { opacity: 1 }], { duration: 140, easing: "ease-out" });
+    this.#pageAnimation = this.#workspace.animate?.(
+      [{ opacity: .88, translate: "0 2px" }, { opacity: 1, translate: "none" }],
+      { duration: 125, easing: "ease-out" },
+    );
   }
 
   #cancelPageAnimation(): void {
@@ -4318,8 +4323,7 @@ export class LinkChatView {
       return;
     }
     if (target === "room") {
-      this.#showWorkspace("room");
-      this.#showRoomSubView("lobbies");
+      this.#openRooms("lobbies");
       return;
     }
     if (target === "music") {
@@ -11681,9 +11685,14 @@ export class LinkChatView {
     }
   }
 
-  #openRooms(mode: RoomsMode): void {
-    if (mode === 'spaces') this.#showWorkspace('spaces');
-    else { this.#roomSubView = mode; this.#showWorkspace('room'); this.#showRoomSubView(mode); }
+  #openRooms(mode: RoomsMode | "presets"): void {
+    if (mode === "spaces") {
+      this.#showWorkspace("spaces");
+      return;
+    }
+    this.#roomSubView = mode;
+    this.#showWorkspace("room");
+    this.#showRoomSubView(mode);
   }
 
   #syncRoomsDirectory(): void {
@@ -16693,10 +16702,12 @@ export class LinkChatView {
     const allConversations = providedConversations ?? await this.service.listConversations();
     if (!this.#mounted || !this.#host.isConnected || renderToken !== this.#conversationRenderToken) return;
     for (const conversation of allConversations) {
-      const nickname = this.adapter.getMemberNickname(conversation.peerNumber);
-      if (nickname && nickname !== conversation.peerName) {
-        conversation.peerName = nickname;
-        void this.service.setPeerName(conversation.peerNumber, nickname);
+      const peer = conversation.peerNumber;
+      const nativeName = knownChatPeerName(peer, this.adapter.getMemberNickname(peer)) ??
+        (knownChatPeerName(peer, conversation.peerName) ? undefined : knownChatPeerName(peer, this.adapter.getMemberName(peer)));
+      if (nativeName && nativeName !== conversation.peerName) {
+        conversation.peerName = nativeName;
+        void this.service.setPeerName(peer, nativeName);
       }
       if (conversation.peerNumber === this.#activePeer) {
         const displayName = conversationDisplayName(conversation);
@@ -17367,9 +17378,10 @@ export class LinkChatView {
       await this.#community.get(peerNumber).catch(() => {});
       if (!current()) return;
     }
-    const nativeName = this.adapter.getMemberNickname(peerNumber) ?? peerName;
-    const conversation = await this.service.ensureConversation(peerNumber, nativeName);
+    const requestedName = this.adapter.getMemberNickname(peerNumber) ?? peerName;
+    const conversation = await this.service.ensureConversation(peerNumber, requestedName);
     if (!current()) return;
+    const nativeName = knownChatPeerName(peerNumber, requestedName) ?? conversation.peerName;
     if (nativeName !== conversation.peerName) {
       await this.service.setPeerName(peerNumber, nativeName);
       if (!current()) return;
@@ -17378,6 +17390,13 @@ export class LinkChatView {
     if (!current()) return;
     const displayName = conversationDisplayName(conversation);
     this.#directMentions?.close();
+    if (this.#activePeer !== peerNumber) {
+      // History storage can yield after the new header is visible. Do not retain the
+      // previous peer's transcript under it or append incoming messages to that transcript.
+      this.#messages.replaceChildren();
+      this.#messageRenderPeer = undefined;
+      this.#renderedMessageIds.clear();
+    }
     this.#activePeer = peerNumber;
     this.#activeName = displayName;
     this.#activeNativeName = nativeName;
@@ -17394,9 +17413,8 @@ export class LinkChatView {
     this.#chatName.textContent = displayName;
     this.#chatNumber.textContent = `Member ${peerNumber}`;
     this.#messageRenderLimit = 120;
-    this.#messageRenderPeer = peerNumber;
     this.#loadingOlderMessages = false;
-    this.#renderedMessageIds.clear();
+    this.#messages.removeAttribute("aria-busy");
     this.#renderActivePresence();
     this.presence.request(peerNumber);
     this.#renderPinButton(conversation.pinned);
@@ -17514,9 +17532,18 @@ export class LinkChatView {
       return;
     }
     const intent = this.#directSelectionIntent;
+    const request = ++this.#messageRenderRequest;
     const requestedTop = this.#messages.scrollTop;
-    const { messages, savedPreview } = await this.service.getThreadPage(peerNumber, this.#messageRenderLimit + 1);
-    if (this.#directTarget || this.#activePeer !== peerNumber || intent !== this.#directSelectionIntent) return;
+    let revision: number;
+    let page: Awaited<ReturnType<ChatService["getThreadPage"]>>;
+    do {
+      revision = this.#messageLiveRevision;
+      page = await this.service.getThreadPage(peerNumber, this.#messageRenderLimit + 1);
+      if (this.#directTarget || this.#activePeer !== peerNumber || intent !== this.#directSelectionIntent ||
+          request !== this.#messageRenderRequest) return;
+      // A message or receipt may update the transcript while its older snapshot was pending.
+    } while (revision !== this.#messageLiveRevision);
+    const { messages, savedPreview } = page;
     const cloudHistory = this.#cloudDirect?.historyState(peerNumber);
     const hasOlder = messages.length > this.#messageRenderLimit || !!cloudHistory?.available && (!cloudHistory.loaded || cloudHistory.hasOlder || !!cloudHistory.error);
     const visibleMessages = hasOlder ? messages.slice(-this.#messageRenderLimit) : messages;
@@ -17861,6 +17888,7 @@ export class LinkChatView {
     const row = existingRow ?? [...this.#messages.querySelectorAll<HTMLElement>(".kl-message-row[data-message-id]")]
       .find(candidate => candidate.dataset.messageId === message.id);
     if (!row) return false;
+    this.#messageLiveRevision++;
     const bubble = row.querySelector<HTMLElement>(".kl-message-bubble");
     if (message.cloudId && bubble) this.#directReactions?.attach(message.cloudId, bubble);
     const time = row.querySelector<HTMLElement>(".kl-message-time");
@@ -17905,6 +17933,7 @@ export class LinkChatView {
     ) {
       return;
     }
+    this.#messageLiveRevision++;
     const nearBottom =
       this.#messages.scrollHeight - this.#messages.scrollTop - this.#messages.clientHeight < 96;
     const shouldFollowMessage = message.direction === "outgoing" || nearBottom;
@@ -20514,6 +20543,7 @@ export class LinkChatView {
     this.#renderedMessageIds.clear();
     this.#reply.load("");
     this.#messages.replaceChildren();
+    this.#messages.removeAttribute("aria-busy");
     this.#attachImageButton.disabled = true;
     this.#chat.hidden = true;
     this.#empty.hidden = this.#groupChatPanel?.activeGroupId !== undefined;

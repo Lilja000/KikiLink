@@ -810,6 +810,10 @@ export function createApp({
   app.get("/v1/groups/:id/live", async (req) => live.group(req.identity.member, id.parse(req.params.id)));
   app.get("/v1/events", async (req, reply) => {
     const actor = req.identity.member;
+    const active = streams.get(actor);
+    if (active && active.size >= 2) {
+      for (const stream of active) if (!stream.authorized()) stream.close();
+    }
     requireThat(
       (streams.get(actor)?.size ?? 0) < 2 &&
         [...streams.values()].reduce((n, s) => n + s.size, 0) < 100,
@@ -827,25 +831,35 @@ export function createApp({
       Vary: "Origin",
       "X-Content-Type-Options": "nosniff",
     });
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(heartbeat);
       clearTimeout(expiry);
       events.off("change", listener);
-      streams.get(actor)?.delete(close);
+      streams.get(actor)?.delete(stream);
       if (!streams.get(actor)?.size) streams.delete(actor);
-      res.end();
+      if (!res.destroyed && !res.writableEnded) res.end();
     };
-    const send = (kind) => {
-      if (res.writableLength > 65536) {
+    const write = (chunk) => {
+      if (res.destroyed || res.writableEnded || res.writableLength > 65536) {
         close();
         return;
       }
-      res.write(`event: ${kind}\ndata: {}\n\n`);
+      res.write(chunk);
     };
-    const listener = (event) => {
+    const send = (kind) => write(`event: ${kind}\ndata: {}\n\n`);
+    const authorized = () => {
       try {
         auth.authenticate(req.headers.authorization, req.headers.origin);
+        return true;
       } catch {
+        return false;
+      }
+    };
+    const listener = (event) => {
+      if (!authorized()) {
         close();
         return;
       }
@@ -877,12 +891,8 @@ export function createApp({
         send(event.kind === "receipts" ? "receipts" : "groups");
     };
     const heartbeat = setInterval(() => {
-      try {
-        auth.authenticate(req.headers.authorization, req.headers.origin);
-        res.write(": keepalive\n\n");
-      } catch {
-        close();
-      }
+      if (authorized()) write(": keepalive\n\n");
+      else close();
     }, 25000);
     heartbeat.unref();
     const expiry = setTimeout(
@@ -890,15 +900,16 @@ export function createApp({
       Math.max(1, req.identity.expiresAt - now()),
     );
     expiry.unref();
+    const stream = { close, authorized };
     if (!streams.has(actor)) streams.set(actor, new Set());
-    streams.get(actor).add(close);
+    streams.get(actor).add(stream);
     events.on("change", listener);
     res.on("close", close);
     send("ready");
   });
   app.addHook("preClose", async () => {
     for (const group of streams.values())
-      for (const close of [...group]) close();
+      for (const stream of [...group]) stream.close();
   });
   async function cleanup() {
     auth.cleanup();

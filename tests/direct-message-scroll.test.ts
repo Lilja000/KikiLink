@@ -172,6 +172,61 @@ it('opens an old preview-only mobile thread and refreshes it when native history
   expect(h.adapter.sendBeep).not.toHaveBeenCalled();
 });
 
+it('clears the previous peer while history loads and ignores an older Direct transcript response', async () => {
+  const h = await setup();
+  const peer = 321;
+  const original = h.service.getThreadPage.bind(h.service);
+  let markStarted!: () => void, finish!: () => void, held = false;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  vi.spyOn(h.service, 'getThreadPage').mockImplementation(async (member, limit) => {
+    const page = await original(member, limit);
+    if (member === peer && !held) {
+      held = true;
+      markStarted();
+      await pending;
+    }
+    return page;
+  });
+  const opening = h.view.openChat(peer, 'Kaia');
+  await started;
+  expect(h.history.textContent).not.toContain('A received image');
+
+  const message = await h.service.capture({ direction: 'incoming', peerNumber: peer, peerName: 'Kaia',
+    content: 'Arrived while opening', sentAt: Date.now(), includeRoom: false }, false);
+  await h.view.onMessage(peer, false, message);
+  expect(h.history.textContent).toContain('Arrived while opening');
+  finish();
+  await opening;
+  expect(h.history.querySelectorAll('.kl-message-row')).toHaveLength(1);
+  expect(h.history.textContent).toContain('Arrived while opening');
+  expect(h.history.textContent).not.toContain('A received image');
+});
+
+it('keeps an incoming Direct message appended while an older transcript snapshot was pending', async () => {
+  const h = await setup();
+  const original = h.service.getThreadPage.bind(h.service);
+  let markStarted!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  vi.spyOn(h.service, 'getThreadPage').mockImplementationOnce(async (member, limit) => {
+    const page = await original(member, limit);
+    markStarted();
+    await pending;
+    return page;
+  });
+  const refreshing = h.view.onMessage(202, false);
+  await started;
+  const message = await h.service.capture({ direction: 'incoming', peerNumber: 202, peerName: 'Seraphine',
+    content: 'Arrived while refreshing', sentAt: Date.now(), includeRoom: false }, false);
+  await h.view.onMessage(202, false, message);
+  expect(h.history.textContent).toContain('Arrived while refreshing');
+  finish();
+  await refreshing;
+  expect(h.history.textContent).toContain('Arrived while refreshing');
+  expect(h.history.querySelectorAll('.kl-message-row')).toHaveLength(2);
+});
+
 it('shows history loading before receiving an empty Cloud page, then opens the new-chat state', async () => {
   const h = await setup();
   let loading = false, loaded = false, finish!: () => void;

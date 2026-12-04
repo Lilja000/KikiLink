@@ -173,6 +173,19 @@ test("Verifier authenticates the pinned account before accepting any native proo
   assert.ok(!JSON.stringify(r.states).includes(config.password));
 });
 
+test("Late login responses do not interrupt an authenticated verifier", (t) => {
+  const r = rig(t);
+  r.connection.start();
+  r.socket.receive("connect");
+  r.socket.receive("LoginResponse", login);
+  r.socket.receive("LoginResponse", "InvalidNamePassword");
+  assert.equal(r.connection.state, "online");
+  assert.equal(r.connection.member, config.member);
+  assert.equal(r.socket.listenerCount("AccountBeep"), 1);
+  r.socket.receive("ForceDisconnect");
+  assert.equal(r.connection.suspendedReason, "server_disconnect");
+});
+
 test("Wrong credentials, account identity and forced disconnect latch without relogin", (t) => {
   for (const [event, data, reason] of [
     ["LoginResponse", "InvalidNamePassword", "login_rejected"],

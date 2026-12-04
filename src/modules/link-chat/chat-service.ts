@@ -89,7 +89,7 @@ export class ChatService {
       ),
       ...(previous?.localAlias ? { localAlias: previous.localAlias } : {}),
       ...(previous?.archivedFields !== undefined ? { archivedFields: previous.archivedFields } : {}),
-      lastMessage: previous && previous.lastMessageAt > canonicalEvent.sentAt ? previous.lastMessage : canonicalEvent.content || (cloud?.cloudAudioIds?.length ? "Audio" : cloud?.cloudMediaIds?.length ? "Image" : ""),
+      lastMessage: previous && previous.lastMessageAt > canonicalEvent.sentAt ? previous.lastMessage : chatMessagePreview(message),
       lastMessageAt: Math.max(previous?.lastMessageAt ?? 0, canonicalEvent.sentAt),
       lastDirection: previous && previous.lastMessageAt > canonicalEvent.sentAt ? previous.lastDirection : canonicalEvent.direction,
       unread:
@@ -389,7 +389,7 @@ export class ChatService {
     if (raw.at(-1)?.sentAt !== conversation.lastMessageAt &&
         (conversation.lastDirection !== "outgoing" || !this.presentation.hasPeer(conversation.peerNumber, conversation.lastMessageAt))) return conversation;
     const last = this.presentMessages(raw).at(-1);
-    return { ...conversation, lastMessage: last?.content || (last?.cloudAudioIds?.length ? "Audio" : last?.cloudMediaIds?.length ? "Image" : ""),
+    return { ...conversation, lastMessage: last ? chatMessagePreview(last) : "",
       lastMessageAt: last?.sentAt ?? 0, lastDirection: last?.direction ?? "incoming" };
   }
 
@@ -439,7 +439,7 @@ export class ChatService {
     if (visible.length === records.length) return conversation;
     const newest = visible.at(-1);
     return { ...conversation,
-      lastMessage: newest ? cleanBeepMessageContent(newest.content) : "",
+      lastMessage: newest ? chatMessagePreview(canonicalizeStoredMessage(newest)) : "",
       lastMessageAt: newest?.sentAt ?? 0,
       lastDirection: newest?.direction ?? "incoming",
       unread: Math.min(conversation.unread, visible.filter(message => message.direction === "incoming" && !message.read).length),
@@ -494,13 +494,15 @@ export class ChatService {
   async #markReadUnlocked(peerNumber: number): Promise<void> {
     const conversation = await this.#getVisibleConversationUnlocked(peerNumber);
     if (!conversation) return;
-    const messages = await this.#getMessagesUnlocked(peerNumber, this.settings.getSection("linkChat").maxMessagesPerConversation);
+    const config = this.settings.getSection("linkChat");
+    const messages = await this.#getMessagesUnlocked(peerNumber, config.maxMessagesPerConversation);
     let sequence = 0;
     for (const message of messages) {
       if (message.direction !== "incoming") continue;
       if (this.cloudReadGeneration === undefined || message.cloudGeneration === this.cloudReadGeneration)
         sequence = Math.max(sequence, message.cloudSequence ?? 0);
-      if (!message.read && this.settings.getSection("linkChat").saveHistory) await this.repository.addMessage({ ...message, read: true });
+      // Older paged Cloud history can still be displayed after it leaves device storage.
+      if (!message.read && config.saveHistory) await this.#replaceRetainedMessage({ ...message, read: true });
     }
     for (const message of this.#ephemeralMessages.get(peerNumber) ?? []) message.read = true;
     for (const message of this.#cloudHistory.get(peerNumber)?.values() ?? []) if (message.direction === "incoming") message.read = true;
@@ -519,9 +521,11 @@ export class ChatService {
   /** Shares the global mutation barrier with incoming messages and history changes. */
   async markAllRead(): Promise<void> {
     await this.#enqueueGlobalMutation(async () => {
-      for (const conversation of await this.listConversations()) {
-        await this.#markReadUnlocked(conversation.peerNumber);
-      }
+      // listConversations queues legacy preview repairs per peer. Under this barrier, the
+      // unlocked read path can perform those repairs directly without waiting on itself.
+      const peers = new Set((await this.repository.listConversations()).map(row => row.peerNumber));
+      for (const peer of this.#ephemeralConversations.keys()) peers.add(peer);
+      for (const peer of peers) await this.#markReadUnlocked(peer);
     });
   }
 
@@ -632,8 +636,8 @@ export class ChatService {
         await this.repository.putConversation(newest
           ? {
               ...conversation,
-              peerName: newest.peerName || conversation.peerName,
-              lastMessage: newest.content,
+              peerName: preferredPeerName(conversation.peerName, newest.peerName, conversation.peerNumber),
+              lastMessage: chatMessagePreview(canonicalizeStoredMessage(newest)),
               lastMessageAt: newest.sentAt,
               lastDirection: newest.direction,
               unread: messages.filter(
@@ -760,10 +764,21 @@ function preferredPeerName(
   peerNumber: number,
 ): string {
   const fallback = `Member ${peerNumber}`;
-  const previous = previousName?.trim();
-  const incoming = eventName.trim();
-  if (previous && previous !== fallback) return previous;
-  return incoming || previous || fallback;
+  return knownChatPeerName(peerNumber, previousName) ?? knownChatPeerName(peerNumber, eventName) ?? fallback;
+}
+
+export function knownChatPeerName(peerNumber: number, value: string | undefined): string | undefined {
+  const name = value?.trim();
+  if (!name || name === String(peerNumber) || name === `#${peerNumber}` ||
+      name === `Member ${peerNumber}` || name === `Member #${peerNumber}`) return undefined;
+  return name;
+}
+
+function chatMessagePreview(message: LinkMessage): string {
+  if (message.content) return message.content;
+  if (message.cloudAudioIds?.length || message.archivedAttachments?.audio.length) return "Audio";
+  if (message.cloudMediaIds?.length || message.archivedAttachments?.images.length) return "Image";
+  return "";
 }
 
 function normalizeLocalAlias(value: string): string | undefined {

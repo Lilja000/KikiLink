@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.13
+
+- Cloud reconnects when the Club account becomes available again. Routine token renewal keeps pending requests and live updates running. Signing out or changing accounts discards replies from the previous session.
+- Direct keeps the correct conversation and incoming messages while switching chats or refreshing history. Mark all as read works with older history, and Groups retain the names of people who wrote earlier messages.
+- Profile and Matches edits survive a temporary disconnect. Rooms History shows native visits while Cloud checks access to saved Spaces.
+- Tab transitions are shorter and gentler, with both reduced-motion preferences respected. The last selected screen opens directly, and Escape dismisses the active dialog without closing KikiLink.
+- Fixed BC account switching, Beep history recovery, and room controls after an uncertain room creation. Loading failures in image previews leave text messaging available.
+
 ## 2.0.12
 
 - Direct keeps recent messages from quieter conversations when account history is compacted. An open conversation updates as native Beeps arrive during sign-in. Older backups that only hold a preview show it separately from the message history.

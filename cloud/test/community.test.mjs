@@ -71,6 +71,44 @@ test("Offline DM persists without sender, retries once, and Delivered follows re
   assert.deepEqual(f.db.all("SELECT state FROM direct_receipts WHERE message_id=? ORDER BY sequence", second.id).map(row => row.state), ["delivered", "read"]);
   assert.deepEqual((await f.ok("GET", "/v1/direct/inbox", undefined, 303)).items, []);
 });
+test("Direct retries preserve idempotency when the room name is empty", async t => {
+  const f = await setup(t); await friends(f);
+  const input = { clientMessageId: crypto.randomUUID(), text: "No room context", roomName: "", createdAt: Date.now() };
+  const sent = await f.ok("POST", "/v1/direct/202/messages", input, 101, 201);
+  assert.deepEqual(await f.ok("POST", "/v1/direct/202/messages", input, 101, 201), sent);
+  const { roomName, ...withoutRoom } = input;
+  assert.deepEqual(await f.ok("POST", "/v1/direct/202/messages", withoutRoom, 101, 201), sent);
+  assert.equal((await f.request("POST", "/v1/direct/202/messages", { ...input, roomName: "A different room" }, 101)).statusCode, 409);
+});
+test("Expired Direct messages stop counting against both quotas before cleanup", async t => {
+  const f = await setup(t); await friends(f);
+  const createdAt = Date.now();
+  f.db.transaction(() => {
+    for (const sender of [101, 303]) for (let i = 0; i < 500; i++) {
+      const id = crypto.randomUUID();
+      f.db.run(`INSERT INTO direct_messages(id,client_id,sender,recipient,payload,sent_at,stored_at,expires_at) VALUES(?,?,?,?,?,?,?,?)`,
+        id, id, sender, 202, f.keys.seal({ text: "Expired message" }, `direct:${id}`), createdAt - 30 * 86400000, createdAt - 30 * 86400000, createdAt);
+    }
+  });
+  f.advance(1_000);
+  const sent = await f.ok("POST", "/v1/direct/202/messages", { clientMessageId: crypto.randomUUID(), text: "Current message", createdAt }, 101, 201);
+  assert.equal(sent.state, "sent");
+  assert.equal(f.db.get("SELECT count(*) AS n FROM direct_messages WHERE state='sent'").n, 1001);
+});
+test("A failed Direct expiry receipt rolls back the message update for the next cleanup", async t => {
+  const f = await setup(t); await friends(f);
+  const sent = await f.ok("POST", "/v1/direct/202/messages", { clientMessageId: crypto.randomUUID(), text: "Expire once", createdAt: Date.now() }, 101, 201);
+  f.advance(30 * 86400000);
+  f.db.raw.exec(`CREATE TEMP TRIGGER receipt_write_failure BEFORE INSERT ON direct_receipts
+    BEGIN SELECT RAISE(ABORT,'injected receipt write failure'); END`);
+  await assert.rejects(() => f.cleanup(), /injected receipt write failure/);
+  assert.equal(f.db.get("SELECT state FROM direct_messages WHERE id=?", sent.id).state, "sent");
+  f.db.raw.exec("DROP TRIGGER receipt_write_failure");
+  await f.cleanup(); await f.cleanup();
+  const expired = f.db.get("SELECT state,payload FROM direct_messages WHERE id=?", sent.id);
+  assert.equal(expired.state, "expired"); assert.equal(expired.payload, null);
+  assert.deepEqual(f.db.all("SELECT state FROM direct_receipts WHERE message_id=?", sent.id).map(row => row.state), ["expired"]);
+});
 test("Blocking before retrieval revokes pending delivery and cannot be undone by bootstrap", async t => {
   const f = await setup(t); await friends(f);
   const sent = await f.ok("POST", "/v1/direct/202/messages", { clientMessageId: crypto.randomUUID(), text: "Do not deliver", createdAt: Date.now() }, 101, 201);

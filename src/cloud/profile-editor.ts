@@ -90,16 +90,8 @@ export class CloudProfileEditor {
     const connect = element("button", { type: "button", className: "kl-text-button", text: "Connect profile" });
     connect.addEventListener("click", () => {
       connect.disabled = true;
-      void client.connect().then(() => {
-        if (this.#resumeDraft) {
-          // Retain the original revision as well as the draft. If another device
-          // edited it meanwhile, Save must report a conflict, not overwrite it.
-          this.#resumeDraft = false;
-          this.status.textContent = "Connected. Your draft is ready to save.";
-          return;
-        }
-        return this.#reload(true);
-      }).catch(() => { this.status.textContent = "Could not connect. Your profile draft is kept."; })
+      void client.connect().then(() => this.#resumeOpenProfile())
+        .catch(() => { this.status.textContent = "Could not connect. Your profile draft is kept."; })
         .finally(() => { connect.disabled = false; });
     });
     this.element.append(element("label", { className: "kl-presence-field" },
@@ -114,6 +106,7 @@ export class CloudProfileEditor {
         this.#resumeDraft = this.#open && this.#loaded && client.connectionState !== "idle";
         this.#generation++;
         if (!this.#resumeDraft) {
+          this.#loaded = false;
           this.username.hydrate(undefined); this.legacyBadge.hydrate(undefined); this.details.hydrate(undefined);
           this.#current = undefined; this.#uploads = new WeakMap(); this.#urlUploads.clear(); this.#files.clear(); this.#removed.clear(); this.#preparedAvatar = undefined; this.#fields?.resetAvatarEdit?.(); this.#releasePreviews();
         }
@@ -123,7 +116,8 @@ export class CloudProfileEditor {
           ? "Profile disconnected. Your draft is kept; reconnect to save it."
           : "Profile disconnected. Connect again to save changes.";
       }
-      else if (!this.#open) this.#loadAutomatically();
+      else if (this.#open) this.#resumeOpenProfile();
+      else this.#loadAutomatically();
     });
     connect.hidden = client.connected;
     if (automaticSync && client.connected) this.#loadAutomatically();
@@ -277,10 +271,35 @@ export class CloudProfileEditor {
     this.name.value = profile?.displayName ?? this.ownName();
     this.#draftBaseline = this.#draftFingerprint();
     this.#loadError = undefined;
-    if (this.client.connected) {
-      const generation=this.#generation;
-      this.#load = this.#reload(true).catch(error => { if(generation!==this.#generation)return; this.#loadError = error; this.status.textContent = "Profile could not load. Close and reopen to retry; nothing was overwritten."; });
-    } else this.status.textContent = "Connect to keep your name, avatar and banner together across devices.";
+    this.#load = Promise.resolve();
+    if (this.client.connected) this.#resumeOpenProfile();
+    else {
+      this.#setDisabled(false);
+      this.status.textContent = "Connect to keep your name, avatar and banner together across devices.";
+    }
+  }
+  #resumeOpenProfile(): void {
+    if (!this.#open || !this.client.connected || this.#busy) return;
+    if (this.#resumeDraft) {
+      // Keep the original revision so changes made on another device still conflict.
+      this.#resumeDraft = false;
+      this.#setDisabled(false);
+      this.status.textContent = "Connected. Your draft is ready to save.";
+      return;
+    }
+    if (this.#loaded) return;
+    if (this.dirty) {
+      // A draft started offline has no reviewed Cloud revision. Loading now would overwrite it.
+      this.status.textContent = "Connected. Reopen the editor to review your saved profile before saving.";
+      return;
+    }
+    const generation = this.#generation;
+    this.#loadError = undefined;
+    this.#load = this.#reload(true).catch(error => {
+      if (generation !== this.#generation) return;
+      this.#loadError = error;
+      this.status.textContent = "Profile could not load. Close and reopen to retry; nothing was overwritten.";
+    });
   }
   async #reload(hydrate: boolean): Promise<void> {
     const generation = this.#generation;

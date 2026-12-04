@@ -1,5 +1,17 @@
 [
   {
+    "version": "2.0.13",
+    "date": "2026-12-04",
+    "title": "Steadier Cloud and smoother tabs",
+    "summary": "Cloud reconnects when the Club account returns. This hotfix also keeps conversations, drafts and navigation steady during updates.",
+    "highlights": [
+      "Messages and uploads can finish while Cloud renews its connection.",
+      "Direct keeps the right conversation when switching chats, and Mark all as read works with older history.",
+      "Profile and Matches drafts stay open during a brief disconnect, and local room visits appear while Spaces are loading.",
+      "Tabs switch with a shorter transition. Escape dismisses the open dialog, and reduced motion still applies."
+    ]
+  },
+  {
     "version": "2.0.12",
     "date": "2026-12-02",
     "title": "KikiLink 2.0, from the redesign to mutual Matches",

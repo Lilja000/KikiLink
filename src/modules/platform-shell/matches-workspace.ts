@@ -45,7 +45,7 @@ export class MatchesWorkspace {
   readonly #content = element('div');
   readonly #notice = element('div', {className:'swipe-feedback', role:'status', hidden:true});
   #deck: ReturnType<typeof createMatchesSwipeDeck> | undefined;
-  #editor: (() => void) | undefined;
+  #editor: { dispose: () => void; revision: number | undefined } | undefined;
   #state: SwipeSnapshot | undefined;
   #view: View = 'swipe';
   #supports: boolean | undefined;
@@ -111,16 +111,25 @@ export class MatchesWorkspace {
     } else this.#message();
   }
   #discardView() {
-    this.#editor?.(); this.#editor = undefined;
+    this.#closeEditor();
     this.#deck?.dispose(); this.#deck = undefined;
     this.#state = undefined;
     this.#content.replaceChildren();
     this.#chrome();
   }
-  #cancel() {
+  #closeEditor() {
+    this.#editor?.dispose(); this.#editor = undefined;
+  }
+  #cancel(keepEditor = false) {
     this.#pending?.abort(); this.#pending = undefined;
     this.#lifetime.abort(); this.#lifetime = new AbortController();
     this.#writing = this.#refreshAgain = false;
+    if (keepEditor && this.#state) {
+      this.#state = {...this.#state, deck: [], mutuals: [], mutualCount: 0, lastVote: null};
+      this.#api.resetMutualPages();
+      this.#chrome();
+      return;
+    }
     this.#api.clearPending();
     this.#discardView();
   }
@@ -139,7 +148,10 @@ export class MatchesWorkspace {
       if (!this.#owner()) { this.#cancel(); return; }
       if (this.#catalogSelected) return;
       if (!this.client.connected) {
-        this.#cancel(); this.#message('Reconnect to Cloud to open Matches.', true); return;
+        const keepEditor = !!this.#editor && !!this.#state && this.client.connectionState !== 'idle';
+        this.#cancel(keepEditor);
+        this.#message(keepEditor ? 'Reconnect to Cloud to save your card. Your draft is kept.' : 'Reconnect to Cloud to open Matches.', true);
+        return;
       }
       if (document.hidden) return;
       const accessChanged = ['relationships', 'privacy', 'profile-discovery', 'profiles-cleared'].some(k => reasons.has(k));
@@ -163,7 +175,7 @@ export class MatchesWorkspace {
   }
   openMutualLikes() {
     if (!this.#owner() || this.#writing) return;
-    this.#editor?.(); this.#editor = undefined;
+    this.#closeEditor();
     this.#view = 'mutual';
     this.openBrowse();
     if (this.#active() && this.#state) this.#render();
@@ -196,7 +208,10 @@ export class MatchesWorkspace {
   async #read(allowCelebration = true): Promise<void> {
     if (!this.#active()) return;
     if (this.#pending || this.#writing) { this.#refreshAgain = true; return; }
-    if (!this.client.connected) { this.#message('Reconnect to Cloud to open Matches.', true); return; }
+    if (!this.client.connected) {
+      this.#message(this.#editor ? 'Reconnect to Cloud to save your card. Your draft is kept.' : 'Reconnect to Cloud to open Matches.', true);
+      return;
+    }
     const request = new AbortController();
     this.#pending = request;
     const current = () => !request.signal.aborted && this.#active();
@@ -215,11 +230,10 @@ export class MatchesWorkspace {
       if (!current()) return;
       const previous = this.#state;
       this.#state = fresh;
-      this.#visibilityMessage(fresh);
-      if (this.#editor && previous?.self?.revision !== fresh.self?.revision) {
-        this.#editor(); this.#editor = undefined;
-        this.#message('Your saved card changed on another device.');
-      }
+      if (this.#editor && this.#editor.revision !== fresh.self?.revision) {
+        this.#message('Your saved card changed. Your draft is kept for review.', false,
+          {label:'Discard draft & open saved card', run:() => this.#discardEditorDraft()});
+      } else this.#visibilityMessage(fresh);
       if (!this.#editor) this.#render();
       else this.#chrome();
       if (allowCelebration && this.#deck && previous?.self && fresh.mutualCount > previous.mutualCount) {
@@ -254,7 +268,7 @@ export class MatchesWorkspace {
       const result = await perform(signal);
       if (signal.aborted || !this.#active()) throw new Error('Account or view changed.');
       if (cardAction) {
-        this.#editor?.(); this.#editor = undefined;
+        this.#closeEditor();
         updated = cardAction === 'update';
         if (!updated) this.#view = 'swipe';
         this.#state = undefined; this.#content.replaceChildren();
@@ -274,13 +288,28 @@ export class MatchesWorkspace {
       }
     }
   }
+  #discardEditorDraft() {
+    if (!this.#active() || this.#writing || !this.#editor || !this.#state) return;
+    this.#api.clearPending();
+    this.#closeEditor();
+    this.#scroll.scrollTop = 0;
+    if (!this.client.connected) {
+      this.#state = undefined;
+      this.#chrome();
+      this.#message('Reconnect to Cloud to open Matches.', true);
+      return;
+    }
+    this.#visibilityMessage(this.#state);
+    this.#render();
+    if (!this.#edit.hidden) this.#edit.focus({preventScroll:true});
+  }
   #editCard(focusHeading = false) {
     if (!this.#active() || this.#editor || !this.#state) return;
     const card = this.#state.self;
     this.#state = this.#api.collapseMutualPages(this.#state);
     this.#scroll.scrollTop = 0;
     this.#deck?.dispose(); this.#deck = undefined;
-    this.#editor = mountMatchesSwipeEditor(this.#content, {
+    const dispose = mountMatchesSwipeEditor(this.#content, {
       memberNumber: this.recovery.owner, card,
       customBackgrounds: this.#state.customBackgrounds === true,
       ...(this.options.uploadBackground && { uploadBackground: this.options.uploadBackground }),
@@ -289,7 +318,7 @@ export class MatchesWorkspace {
       initialAvailable: this.#state.initialAvailable ?? true,
       loadImage: target => this.#api.image(target),
       onSave: async (draft, signal) => {
-        try { await this.#write(() => this.#api.save(draft, card, signal), card ? 'update' : 'create'); }
+        try { await this.#write(scope => this.#api.save(draft, card, AbortSignal.any([scope, signal])), card ? 'update' : 'create'); }
         catch (error) {
           if (error instanceof CloudError && error.code === 'matching_discovery_required') {
             throw new Error('Enable profile discovery in Privacy settings to share your card.');
@@ -297,12 +326,10 @@ export class MatchesWorkspace {
           throw error;
         }
       },
-      ...(card ? { onCancel: () => {
-        this.#api.clearPending();
-        this.#editor?.(); this.#editor = undefined; this.#scroll.scrollTop = 0;
-        this.#render(); this.#edit.focus({preventScroll:true});
-      }, onRemove: (signal:AbortSignal) => this.#write(() => this.#api.remove(card, signal), 'remove') } : {}),
+      ...(card ? { onCancel: () => this.#discardEditorDraft(),
+        onRemove: (signal:AbortSignal) => this.#write(scope => this.#api.remove(card, AbortSignal.any([scope, signal])), 'remove') } : {}),
     });
+    this.#editor = { dispose, revision: card?.revision };
     this.#chrome();
     if (focusHeading) this.#content.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
   }

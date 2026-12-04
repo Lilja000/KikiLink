@@ -345,6 +345,33 @@ test("Unreferenced dedup, abandoned upload cleanup, storage failures and deletio
   assert.equal(f.db.get("SELECT COUNT(*) AS n FROM storage_assets").n, 0);
   assert.equal(f.storage.objects.size, 0);
 });
+test("Media cleanup skips an asset attached while an earlier storage deletion is pending", async (t) => {
+  const f = await fixture(t);
+  await f.login(101);
+  const assets = [await upload(f), await upload(f, "feed", 101, "#337799")];
+  f.advance(25 * 3600000);
+  await f.login(101);
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const deleteObject = f.storage.delete.bind(f.storage);
+  f.storage.delete = async (key) => {
+    entered.resolve(key);
+    await resume.promise;
+    await deleteObject(key);
+  };
+
+  const cleaning = f.media.cleanup();
+  const firstKey = await entered.promise;
+  const attached = assets.find(asset => `media/${asset.id}.webp` !== firstKey);
+  try {
+    await f.ok("POST", "/v1/feed", { text: "Attached during cleanup", mediaIds: [attached.id] }, 101, 201);
+  } finally {
+    resume.resolve();
+    await cleaning;
+  }
+  assert.equal((await f.request("GET", `/v1/media/${attached.id}`, undefined, 101)).statusCode, 200);
+  assert.equal(f.storage.objects.size, 1);
+});
 test("Media attachment transaction rolls back without partial posts or cross-purpose media", async (t) => {
   const f = await fixture(t);
   await f.login(101);

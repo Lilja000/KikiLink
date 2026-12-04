@@ -87,7 +87,8 @@ export class VerifierConnection extends EventEmitter {
   }
 
   login(data) {
-    if (this.stopped || !this.socket.connected) return;
+    if (this.stopped || !this.socket.connected || this.member !== null ||
+      !["authenticating", "queued"].includes(this.state)) return;
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       this.suspend("login_rejected");
       return;
@@ -109,8 +110,6 @@ export class VerifierConnection extends EventEmitter {
       this.suspend("protocol_error");
       return;
     }
-    if (this.member === this.config.member) return; // Duplicate response, no duplicate listeners.
-    if (!["authenticating", "queued"].includes(this.state)) return;
     this.clock.cancel(this.loginTimer);
     this.loginTimer = null;
     this.member = this.config.member;
