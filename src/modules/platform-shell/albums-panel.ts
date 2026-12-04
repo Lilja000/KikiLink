@@ -266,7 +266,7 @@ export class AlbumsPanel {
    b.classList.remove('kl-al-placeholder');b.replaceChildren(img);b.setAttribute('aria-label',cover?`Open ${album.title}`:'View image');
    if(!profileCover)box.replaceChildren(b);
    img.src=url;
-  }).catch(()=>{if(this.#valid(epoch)&&render===this.#renderId){box.replaceChildren(document.createTextNode('Image unavailable'),this.#button('Retry image',()=>this.#render()));this.#viewer.close();}});
+  }).catch(()=>{if(this.#valid(epoch)&&render===this.#renderId)box.replaceChildren(document.createTextNode('Image unavailable'),this.#button('Retry image',()=>this.#render()));});
   return box;
  }
  #showImage(album:Album,id:string):void{
@@ -275,9 +275,10 @@ export class AlbumsPanel {
   this.#viewer.show(()=>{
    const a=this.#valid(epoch)?this.#collection?.items.find(x=>x.id===album.id):undefined;if(!a)return [];
    return this.#visibleRefs(a).map((ref):MediaViewerItem=>({id:ref.id,title:this.#type==='space'?a.title:ref.caption||a.title,...this.#type==='space'?{caption:ref.caption}:{},detail:this.#type==='space'?'Image saved in KikiLink Cloud.':a.title,load:async signal=>{
-    const fresh=(await reviewAlbum<Album>(this.client,`${BASE}/${a.id}`,()=>this.#valid(epoch),source)).value;
-    if(signal.aborted||!this.#valid(epoch)||!fresh.refs.some(r=>r.id===ref.id&&(!r.spoiler||this.#revealed.has(r.id))))throw new Error('Image no longer available.');
-    const blob=await this.#media(ref.id,source);const current=(await reviewAlbum<Album>(this.client,`${BASE}/${a.id}`,()=>this.#valid(epoch),source)).value;if(signal.aborted||!this.#valid(epoch)||this.#policy()==='never'||!current.refs.some(r=>r.id===ref.id&&(!r.spoiler||this.#revealed.has(r.id))))throw new Error('Image no longer available.');
+    const active=()=>!signal.aborted&&this.#valid(epoch);
+    const fresh=(await reviewAlbum<Album>(this.client,`${BASE}/${a.id}`,active,source)).value;
+    if(!active()||!fresh.refs.some(r=>r.id===ref.id&&(!r.spoiler||this.#revealed.has(r.id))))throw new Error('Image no longer available.');
+    const blob=await this.#media(ref.id,source);const current=(await reviewAlbum<Album>(this.client,`${BASE}/${a.id}`,active,source)).value;if(!active()||this.#policy()==='never'||!current.refs.some(r=>r.id===ref.id&&(!r.spoiler||this.#revealed.has(r.id))))throw new Error('Image no longer available.');
     const url=URL.createObjectURL(blob);return {url,release:()=>URL.revokeObjectURL(url)};
    }}));
   },id,this.#type==='space'?'space-album':undefined);

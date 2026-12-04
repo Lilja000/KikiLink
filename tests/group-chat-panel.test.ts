@@ -690,6 +690,46 @@ describe("GroupChatPanel conversation pane", () => {
     expect(required(harness.panel.sidebarSection, ".kl-group-avatar-stack")).toBe(sidebarStack);
   });
 
+  it("removes pruned messages from an open transcript without replacing surviving rows or drafts", async () => {
+    const harness = setup();
+    const { group } = await harness.service.createGroup([20, 30], "Retention Crew");
+    for (const [id, content, timestamp] of [
+      ["gmsg_expired001", "Expired message", 999_990],
+      ["gmsg_current001", "Current message", 1_000_000],
+    ] as const) {
+      await harness.service.receiveProtocol({ senderNumber: 20, payload: serializeGroupChatPacket({
+        t: "gm", v: 1, g: group.groupId, i: id, c: content, u: timestamp,
+      }) });
+    }
+    await harness.service.setDraft(group.groupId, "Keep this draft");
+    await harness.panel.activate(group.groupId);
+    const expired = required(harness.panel.chatPane, "[data-message-id='gmsg_expired001']");
+    const current = required(harness.panel.chatPane, "[data-message-id='gmsg_current001']");
+    const profile = required<HTMLButtonElement>(current, "button.kl-group-message-profile");
+    profile.focus();
+    expect(await harness.service.prune(999_995)).toBe(1);
+    expect(expired.isConnected).toBe(false);
+    expect(required(harness.panel.chatPane, "[data-message-id='gmsg_current001']")).toBe(current);
+    expect(required<HTMLTextAreaElement>(harness.panel.chatPane, "textarea").value).toBe("Keep this draft");
+    expect(harness.panel.activeGroupId).toBe(group.groupId);
+    expect(document.activeElement).toBe(profile);
+  });
+
+  it("keeps a historical group author's known name after they leave the roster", async () => {
+    const harness = setup();
+    const { group } = await harness.service.createManagedGroup([20, 30, 40], "History Crew");
+    const id = "gmsg_historical01";
+    expect(await harness.service.receiveProtocol({ senderNumber: 40, payload: serializeGroupChatPacket({
+      t: "gm", v: 2, g: group.groupId, e: group.epochId!, i: id, c: "My name is saved with the message", u: 1_000_000,
+    }) })).toBe(true);
+    await harness.panel.activate(group.groupId);
+    vi.spyOn(harness.adapter, "getMemberName").mockImplementation(member => member === 40 ? "Member 40" : names.get(member)!);
+    await harness.service.kickMember(group.groupId, 40);
+    const row = required(harness.panel.chatPane, `[data-message-id='${id}']`);
+    expect(row.querySelector(".kl-group-message-author")?.textContent).toBe("Luna");
+    expect(row.querySelector(".kl-group-message-profile")?.getAttribute("aria-label")).toContain("Luna");
+  });
+
   it("refreshes keyed transcript author names only when member-name revision changes", async () => {
     const harness = setup();
     const groupId = "group2_20_names001";

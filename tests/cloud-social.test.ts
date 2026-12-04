@@ -607,6 +607,57 @@ describe("one profile editor", () => {
     expect(h.request.mock.calls.filter(call => call[1] === "/v1/media/avatar")).toHaveLength(1);
     expect(h.request).toHaveBeenLastCalledWith("PUT", "/v1/profiles/me", expect.objectContaining({ displayName: "My draft", bio: "Keep my bio", avatarId: "uploaded-avatar", revision: 1 }));
   });
+  it("unlocks the retained profile draft on an automatic Cloud reconnect", async () => {
+    const { client, request, disconnect } = setup(async (_method, _path, body) =>
+      ({ ...profile(), ...(body as object), revision: 2 }));
+    const handler = request.getMockImplementation()!;
+    request.mockImplementation((method, path, body) => path === "/v1/me"
+      ? Promise.resolve({ memberNumber: 101, features: { fullProfile: true, profileDetails: true } })
+      : handler(method, path, body));
+    vi.mocked(client.profile).mockResolvedValue({ ...profile(), username: "lilja", usernameRevision: 1,
+      languages: ["English"], utcOffsetMinutes: 120 });
+    const editor = new CloudProfileEditor(client, () => new SettingsStore(new MemoryKeyValueStorage()).get(),
+      () => "Native", vi.fn(), undefined, false, true);
+    dispose.push(() => editor.destroy());
+    const f = fields(); editor.open(f);
+    await vi.waitFor(() => expect(editor.busy).toBe(false));
+    f.bio.value = "Draft before reconnect";
+    expect(editor.username.input.disabled).toBe(false);
+    disconnect();
+    expect(editor.details.offset.disabled).toBe(true);
+    expect(editor.username.input.disabled).toBe(true);
+    await client.connect(true);
+    expect(editor.details.offset.disabled).toBe(false);
+    expect(editor.username.input.disabled).toBe(false);
+    expect(editor.status.textContent).toBe("Connected. Your draft is ready to save.");
+    expect(f.bio.value).toBe("Draft before reconnect");
+    expect(editor.dirty).toBe(true);
+    expect(client.profile).toHaveBeenCalledTimes(1);
+    await editor.save();
+    expect(request).toHaveBeenLastCalledWith("PUT", "/v1/profiles/me", expect.objectContaining({ bio: "Draft before reconnect", revision: 1 }));
+  });
+
+  it.each([false, true])("handles Cloud joining after the editor opens offline (draft=%s)", async dirty => {
+    const { client, disconnect } = setup(async () => ({}));
+    disconnect();
+    const editor = new CloudProfileEditor(client, () => new SettingsStore(new MemoryKeyValueStorage()).get(), () => "Native", vi.fn());
+    dispose.push(() => editor.destroy());
+    const f = fields(); editor.open(f);
+    if (dirty) f.bio.value = "Written offline";
+    await client.connect(true);
+    if (dirty) {
+      expect(editor.status.textContent).toContain("Reopen the editor");
+      expect(f.bio.value).toBe("Written offline");
+      expect(editor.dirty).toBe(true);
+      expect(client.profile).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(editor.name.value).toBe("Person 101"));
+      expect(f.bio.value).toBe("About me");
+      expect(editor.dirty).toBe(false);
+      expect(client.profile).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it.each([false, true])("keeps the original decoration and gradient when migrating a default Cloud profile (angle=%s)", async angle => {
     const { client, request } = setup(async (_method, _path, body) => ({ ...profile(), ...(body as object), revision: 2 }));
     request.mockImplementation((_method, path, body) => Promise.resolve(path === "/v1/me"

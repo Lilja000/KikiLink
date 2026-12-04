@@ -70,6 +70,42 @@ it('never leaves a private Space visible during revalidation and completes a rea
   } finally { directory.destroy(); }
 });
 
+it('shows and filters native visits while the first Cloud read is pending', async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const client = {
+    memberNumber: owner, origin, connected: true, subscribe: () => () => {}, retainEvents: () => () => {},
+    request: async (_method: string, path: string) => {
+      if (path === '/v1/me') return { memberNumber: owner, features: {} };
+      await pending;
+      return { name: 'Garden', canRead: true, communityName: null };
+    },
+  } as unknown as CloudClient;
+  const at = Date.now();
+  const { directory, results } = openHistory([
+    { kind: 'space', origin, id: 'garden', at },
+    { kind: 'lobby', space: 'X', name: 'Library', at: at - 1 },
+    { kind: 'lobby', space: 'X', name: 'Market', at: at - 2 },
+  ], client);
+  try {
+    expect(results.textContent).toContain('Library');
+    expect(results.textContent).toContain('Market');
+    expect(results.textContent).not.toContain('Garden');
+    expect(results.getAttribute('aria-busy')).toBe('true');
+    const search = directory.element.querySelector<HTMLInputElement>('[type="search"]')!;
+    search.value = 'Library'; search.dispatchEvent(new Event('input'));
+    expect(results.textContent).not.toContain('Market');
+    const library = results.firstElementChild;
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results.firstElementChild).toBe(library);
+    expect(results.getAttribute('aria-busy')).toBe('false');
+    search.value = ''; search.dispatchEvent(new Event('input'));
+    expect(results.textContent).toContain('Garden');
+  } finally { directory.destroy(); }
+});
+
 it('hides Space names on access changes and ignores older successful replies after disconnection', async () => {
   vi.useFakeTimers();
   let notify!: (event: string) => void;

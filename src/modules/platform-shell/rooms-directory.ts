@@ -182,9 +182,13 @@ export class RoomsDirectory {
       if (this.#loaded) {
         this.#rows = historyRows(items, origin, spaces, this.#spaceSlotHeights());
         this.#renderHistory();
-      } else if (!this.#results.classList.contains('kl-room-history-loading')) {
-        this.#renderHistoryLoading();
-        this.#status.textContent = 'Loading visits…';
+      } else {
+        this.#rows = historyRows(items, origin, spaces);
+        if (this.#rows.length) this.#renderHistory();
+        else if (!this.#results.classList.contains('kl-room-history-loading')) {
+          this.#renderHistoryLoading();
+          this.#status.textContent = 'Loading visits…';
+        }
       }
       let read: ReturnType<typeof spaceRead> | undefined;
       let sourceChanged = false;
@@ -246,7 +250,7 @@ export class RoomsDirectory {
   }
   #renderHistory(): void {
     const checking = this.#history.getAttribute('aria-busy') === 'true';
-    if (checking && !this.#loaded) return;
+    if (checking && !this.#loaded && !this.#rows.length) return;
     if (this.#results.getAttribute('aria-busy') !== String(checking)) this.#results.setAttribute('aria-busy', String(checking));
     if (this.#results.classList.contains('kl-room-history-loading')) this.#results.classList.remove('kl-room-history-loading');
     if (!this.#current()) { this.#rows = []; this.#renderedVisits.clear(); this.#results.replaceChildren(); this.#status.textContent = ''; return; }

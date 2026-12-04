@@ -156,7 +156,7 @@ describe("KikiLink startup", () => {
     globalThis.Player.Name = "SecondAccount";
     globalThis.Player.ExtensionSettings = {};
     const boundary = new Event("pointerdown", { bubbles: true, cancelable: true });
-    document.body.dispatchEvent(boundary);
+    firstHost!.dispatchEvent(boundary);
     expect(boundary.defaultPrevented).toBe(true);
     expect(firstHost?.hidden).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);

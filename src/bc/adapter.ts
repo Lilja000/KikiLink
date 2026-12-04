@@ -52,6 +52,11 @@ interface RecentOutgoing {
   logObserved?: boolean;
 }
 
+interface SocketBinding {
+  socket: BCServerSocket;
+  removeListeners: (() => void)[];
+}
+
 type ResilientHook = (args: any[], next: (args: any[]) => any) => any;
 
 /** Avoid processing an accidental recursive call to the same integration boundary twice. */
@@ -163,16 +168,18 @@ export class BCAdapter {
   readonly #installedOutgoingHooks = new Set<string>();
   #modApi: ModSDKModAPI | undefined;
   #keyboardHooks = new Set<string>();
-  #socket: BCServerSocket | undefined;
+  #socketBinding: SocketBinding | undefined;
   #socketRebindTimer: ReturnType<typeof setInterval> | undefined;
   #beepLogTimer: ReturnType<typeof setInterval> | undefined;
   #compatibilityHookRetryTimer: ReturnType<typeof setInterval> | undefined;
   readonly #characterOverlayHookNames = new Set<string>();
   #beepLogCursor = 0;
+  #beepLogTail: BCFriendListBeepLogMessage | undefined;
   #seenIncomingPayloads = new WeakSet<object>();
   #seenRoomProtocolPayloads = new WeakSet<object>();
   #stopped = false;
-  readonly #roomCreation = new NativeRoomCreation(()=>this.getRoomAdminSnapshot(),()=>this.getOwnMemberNumber());
+  readonly #roomCreations = new Map<number, NativeRoomCreation>();
+  #roomCreationGeneration = 0;
   #ready = false;
   #nativeBeepSubmission: { event: BeepEvent; handedOff: boolean } | undefined;
   #hasOnlineFriendSnapshot = false;
@@ -217,11 +224,6 @@ export class BCAdapter {
     this.#transportConnected = false;
     this.#onlineFriendsUpdatedAt = 0;
   };
-  readonly #socketRoomSyncListener = (): void => {
-    // Native socket handlers finish loading ChatRoomData before we inspect it.
-    queueMicrotask(() => { if (!this.#stopped) this.#observeRoom(); });
-  };
-
   #observeRoom(): void {
     const key = this.getCurrentRoomKey();
     if (key === this.#observedRoomKey) return;
@@ -264,7 +266,8 @@ export class BCAdapter {
 
   stop(): void {
     this.#stopped = true;
-    this.#roomCreation.stop();
+    this.#roomCreationGeneration += 1;
+    for (const creation of this.#roomCreations.values()) creation.stop();
     this.#ready = false;
     this.#leaveRoomAbortController?.abort();
     this.#leaveRoomAbortController = undefined;
@@ -276,6 +279,8 @@ export class BCAdapter {
     this.#joinRoomQuarantine = undefined;
     this.#onlineFriends.clear();
     this.#nicknameCache.clear();
+    this.#beepLogCursor = 0;
+    this.#beepLogTail = undefined;
     this.#recentIncoming.splice(0);
     this.#recentOutgoing.splice(0);
     this.#seenIncomingPayloads = new WeakSet<object>();
@@ -344,7 +349,7 @@ export class BCAdapter {
   }
 
   refreshOnlineFriends(): boolean {
-    if (typeof ServerSend !== "function" || !this.#ready || this.#socket?.connected === false) return false;
+    if (typeof ServerSend !== "function" || !this.#ready || this.#socketBinding?.socket.connected === false) return false;
     const now = Date.now();
     // Coalesce UI/presence/reconnect callers, including requests with a missing response.
     if (this.#lastOnlineFriendsRequestAt !== undefined && now - this.#lastOnlineFriendsRequestAt < 10_000) return false;
@@ -987,7 +992,7 @@ export class BCAdapter {
 
   getRoomLeaveState(): BCRoomLeaveState {
     if (this.#stopped) return { status: "unavailable", message: "KikiLink has stopped. Reload the game to continue." };
-    if (this.#roomCreation.blocked) return {status:"unavailable",message:"Room creation is still unconfirmed. Check the room in BC."};
+    if (this.#roomCreationBlocked()) return {status:"unavailable",message:"Room creation is still unconfirmed. Check the room in BC."};
     if (this.#joinRoomPromise || this.#joinRoomQuarantine) return { status: "joining", message: "Wait for the current room join to finish." };
     if (this.#leaveRoomPromise) return { status: "leaving", message: "Waiting for Bondage Club to finish leaving…" };
     try {
@@ -1008,7 +1013,7 @@ export class BCAdapter {
   }
 
   leaveRoom(expected?: BCRoomLeaveTarget): Promise<void> {
-    if(this.#roomCreation.blocked)return Promise.reject(new Error('Room creation is still unconfirmed. Check the room in BC.'));
+    if(this.#roomCreationBlocked())return Promise.reject(new Error('Room creation is still unconfirmed. Check the room in BC.'));
     // Keep native slow-leave and joins mutually exclusive: repeating AttemptLeave cancels it.
     if (this.#joinRoomPromise || this.#joinRoomQuarantine) return Promise.reject(new Error("Wait for the current room join to finish before leaving."));
     if (expected) {
@@ -1038,7 +1043,7 @@ export class BCAdapter {
   }
 
   joinRoom(name: string): Promise<void> {
-    if(this.#roomCreation.blocked)return Promise.reject(new Error('Room creation is still unconfirmed. Check the room in BC.'));
+    if(this.#roomCreationBlocked())return Promise.reject(new Error('Room creation is still unconfirmed. Check the room in BC.'));
     const roomName = cleanText(name, 80);
     if (!roomName) return Promise.reject(new Error("Choose a room first"));
     if (this.#leaveRoomPromise) return Promise.reject(new Error("Wait for the current room leave to finish before joining another room."));
@@ -1091,7 +1096,21 @@ export class BCAdapter {
   createRoom(draft: BCRoomCreationDraft, authorize: ()=>Promise<void>, current: ()=>boolean): Promise<void> {
     if(this.#stopped || this.#joinRoomPromise || this.#leaveRoomPromise || this.#joinRoomQuarantine)
       return Promise.reject(new Error('Wait for the current BC room transition to finish.'));
-    return this.#roomCreation.create(structuredClone(draft),authorize,()=>!this.#stopped&&current());
+    const memberNumber = this.getOwnMemberNumber();
+    if (memberNumber <= 0) return Promise.reject(new Error("Reconnect to BC before creating a room."));
+    let creation = this.#roomCreations.get(memberNumber);
+    if (!creation) {
+      // An uncertain native reply must block retries for its original account only.
+      creation = new NativeRoomCreation(() => this.getRoomAdminSnapshot(), () => this.getOwnMemberNumber());
+      this.#roomCreations.set(memberNumber, creation);
+    }
+    const generation = this.#roomCreationGeneration;
+    return creation.create(structuredClone(draft), authorize, () =>
+      !this.#stopped && this.#roomCreationGeneration === generation && current());
+  }
+
+  #roomCreationBlocked(): boolean {
+    return this.#roomCreations.get(this.getOwnMemberNumber())?.blocked === true;
   }
 
   async #joinRoomSafely(roomName: string, controller: AbortController): Promise<void> {
@@ -1340,10 +1359,11 @@ export class BCAdapter {
   }
 
   getRecentBeeps(limit = 100): BeepEvent[] {
-    if (typeof FriendListBeepLog === "undefined" || !Array.isArray(FriendListBeepLog)) return [];
+    const count = Math.trunc(limit);
+    if (!(count > 0) || typeof FriendListBeepLog === "undefined" || !Array.isArray(FriendListBeepLog)) return [];
 
     const events: BeepEvent[] = [];
-    for (const entry of FriendListBeepLog.slice(-Math.max(0, limit))) {
+    for (const entry of FriendListBeepLog.slice(-count)) {
       try {
         const event = this.#normalizeBeepLogEntry(entry, true);
         if (event) events.push(event);
@@ -1733,18 +1753,32 @@ export class BCAdapter {
     try {
       const socket =
         typeof ServerSocket === "object" && ServerSocket !== null ? ServerSocket : undefined;
-      if (socket === this.#socket) return;
+      if (socket === this.#socketBinding?.socket) return;
       this.#detachSocketListeners();
       if (!socket || typeof socket.on !== "function") return;
-      this.#socket = socket;
+      const binding: SocketBinding = { socket, removeListeners: [] };
+      this.#socketBinding = binding;
+      const memberNumber = this.getOwnMemberNumber();
+      const isCurrent = () => this.#socketBinding === binding &&
+        typeof ServerSocket !== "undefined" && ServerSocket === socket &&
+        this.getOwnMemberNumber() === memberNumber;
+      const bind = <Args extends unknown[]>(event: string, callback: (...args: Args) => void): void => {
+        const listener = (...args: Args) => { if (isCurrent()) callback(...args); };
+        binding.removeListeners.push(() => this.#removeSocketListener(socket, event, listener));
+        const subscribe = socket.on as (type: string, listener: (...args: Args) => void) => unknown;
+        subscribe.call(socket, event, listener);
+      };
       setBCTrafficSocket(socket);
-      socket.on("AccountBeep", this.#socketBeepListener);
-      socket.on("AccountQueryResult", this.#socketQueryListener);
-      socket.on("ChatRoomMessage", this.#socketRoomMessageListener);
-      socket.on("ChatRoomSync", this.#socketRoomSyncListener);
-      socket.on("connect", this.#socketConnectListener);
-      socket.on("disconnect", this.#socketDisconnectListener);
-      if (socket.connected !== false) this.#socketConnectListener();
+      bind("AccountBeep", this.#socketBeepListener);
+      bind("AccountQueryResult", this.#socketQueryListener);
+      bind("ChatRoomMessage", this.#socketRoomMessageListener);
+      bind("ChatRoomSync", () => {
+        // Native handlers finish loading ChatRoomData before we inspect it.
+        queueMicrotask(() => { if (isCurrent()) this.#observeRoom(); });
+      });
+      bind("connect", this.#socketConnectListener);
+      bind("disconnect", this.#socketDisconnectListener);
+      if (isCurrent() && socket.connected !== false) this.#socketConnectListener();
     } catch (error) {
       this.#detachSocketListeners();
       this.#logger.warn("Direct Bondage Club socket listeners unavailable", error);
@@ -1752,21 +1786,22 @@ export class BCAdapter {
   }
 
   #detachSocketListeners(): void {
-    const socket = this.#socket;
-    this.#socket = undefined;
+    const binding = this.#socketBinding;
+    this.#socketBinding = undefined;
     setBCTrafficSocket(undefined);
     this.#transportConnected = false;
     this.#onlineFriendsUpdatedAt = 0;
-    if (!socket) return;
+    for (const remove of binding?.removeListeners ?? []) remove();
+  }
+
+  #removeSocketListener<Args extends unknown[]>(socket: BCServerSocket, event: string, listener: (...args: Args) => void): void {
     const removeWith = (
       method: "off" | "removeListener",
-      event: string,
-      listener: (...args: never[]) => void,
     ): boolean => {
       try {
         const candidate = socket[method] as unknown;
         if (typeof candidate !== "function") return false;
-        (candidate as (event: string, listener: (...args: never[]) => void) => unknown).call(
+        (candidate as (event: string, listener: (...args: Args) => void) => unknown).call(
           socket,
           event,
           listener,
@@ -1777,18 +1812,7 @@ export class BCAdapter {
         return false;
       }
     };
-    for (const [event, listener] of [
-      ["AccountBeep", this.#socketBeepListener],
-      ["AccountQueryResult", this.#socketQueryListener],
-      ["ChatRoomMessage", this.#socketRoomMessageListener],
-      ["ChatRoomSync", this.#socketRoomSyncListener],
-      ["connect", this.#socketConnectListener],
-      ["disconnect", this.#socketDisconnectListener],
-    ] as const) {
-      if (!removeWith("off", event, listener)) {
-        removeWith("removeListener", event, listener);
-      }
-    }
+    if (!removeWith("off")) removeWith("removeListener");
   }
 
   #captureOutgoingServerPacket(messageType: unknown, payload: unknown): void {
@@ -1854,17 +1878,22 @@ export class BCAdapter {
   }
 
   #initializeBeepLogCursor(): void {
-    this.#beepLogCursor =
-      typeof FriendListBeepLog !== "undefined" && Array.isArray(FriendListBeepLog)
-        ? FriendListBeepLog.length
-        : 0;
+    const log = typeof FriendListBeepLog !== "undefined" && Array.isArray(FriendListBeepLog)
+      ? FriendListBeepLog : [];
+    this.#beepLogCursor = log.length;
+    this.#beepLogTail = log.at(-1);
   }
 
   #captureNewBeepLogEntries(): void {
     if (typeof FriendListBeepLog === "undefined" || !Array.isArray(FriendListBeepLog)) return;
-    if (FriendListBeepLog.length < this.#beepLogCursor) this.#beepLogCursor = 0;
-    const entries = FriendListBeepLog.slice(this.#beepLogCursor);
-    this.#beepLogCursor = FriendListBeepLog.length;
+    const log = FriendListBeepLog;
+    // The native log can trim older entries even when its total size stays unchanged.
+    const offset = this.#beepLogTail !== undefined && log[this.#beepLogCursor - 1] !== this.#beepLogTail
+      ? log.lastIndexOf(this.#beepLogTail) + 1
+      : this.#beepLogCursor;
+    const entries = log.slice(offset);
+    this.#beepLogCursor = log.length;
+    this.#beepLogTail = log.at(-1);
     for (const entry of entries) {
       try {
         const event = this.#normalizeBeepLogEntry(entry);

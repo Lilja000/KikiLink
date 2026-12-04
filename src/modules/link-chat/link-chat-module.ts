@@ -2,6 +2,7 @@ import { KIKILINK_PLATFORM_PREVIEW, KIKILINK_PLATFORM_RELEASE } from "../../core
 import type { BeepEvent, KikiLinkContext, KikiLinkModule, KikiLinkSettings } from "../../core/types";
 import { Logger } from "../../core/logger";
 import { nativeFriendSnapshotIsFresh } from "../../bc/friend-state";
+import { authenticatedMemberNumber } from "../../bc/authenticated-member";
 import { ChatService } from "./chat-service";
 import { LinkChatView } from "./view";
 import { LinkActivitiesService } from "../link-activities/link-activities-service";
@@ -91,12 +92,7 @@ export class LinkChatModule implements KikiLinkModule {
         this.#cloud = new CloudClient({
           origin: KIKILINK_CLOUD_ORIGIN,
           memberNumber: context.memberNumber,
-          getMemberNumber: () => {
-            try {
-              if (typeof ServerIsLoggedIn === "function" && !ServerIsLoggedIn()) return undefined;
-              return context.adapter.getOwnMemberNumber();
-            } catch { return undefined; }
-          },
+          getMemberNumber: authenticatedMemberNumber,
           isBlocked: member => {
             try {
               const relationships = context.adapter.getPlayerRelationships(member);
@@ -179,6 +175,10 @@ export class LinkChatModule implements KikiLinkModule {
     this.#service = undefined;
     this.#roster = undefined;
     this.#context = undefined;
+  }
+
+  updateCloudNativeAccount(): void {
+    this.#cloud?.updateNativeAccountState();
   }
 
   open(): void {

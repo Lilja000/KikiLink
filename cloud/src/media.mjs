@@ -196,20 +196,25 @@ export class Media {
     this.db.run("DELETE FROM storage_assets WHERE id=?", id);
   }
   async cleanup() {
+    const removable = `(a.state='deleting' OR a.expires_at<=?)
+      AND NOT EXISTS(SELECT 1 FROM profile_media WHERE asset_id=a.id)
+      AND NOT EXISTS(SELECT 1 FROM feed_media WHERE asset_id=a.id)
+      AND NOT EXISTS(SELECT 1 FROM group_media WHERE asset_id=a.id)`;
+    const now = this.now();
     const rows = this.db.all(
-      `SELECT * FROM storage_assets a WHERE (state='deleting' OR expires_at<=?)
-      AND NOT EXISTS(SELECT 1 FROM profile_media WHERE asset_id=a.id) AND NOT EXISTS(SELECT 1 FROM feed_media WHERE asset_id=a.id) AND NOT EXISTS(SELECT 1 FROM group_media WHERE asset_id=a.id) LIMIT 100`,
-      this.now(),
+      `SELECT id FROM storage_assets a WHERE ${removable} LIMIT 100`, now,
     );
     let removed = 0;
-    for (const row of rows) {
-      this.db.run(
-        "UPDATE storage_assets SET state='deleting' WHERE id=?",
-        row.id,
+    for (const { id } of rows) {
+      // Another request can attach a candidate while a previous object deletion is in flight.
+      const asset = this.db.get(
+        `UPDATE storage_assets AS a SET state='deleting' WHERE a.id=? AND ${removable} RETURNING object_key`,
+        id, now,
       );
+      if (!asset) continue;
       try {
-        await this.storage.delete(row.object_key);
-        this.db.run("DELETE FROM storage_assets WHERE id=?", row.id);
+        await this.storage.delete(asset.object_key);
+        this.db.run("DELETE FROM storage_assets WHERE id=?", id);
         removed++;
       } catch {
         /* Retain the reservation; retry on the next scheduled run. */

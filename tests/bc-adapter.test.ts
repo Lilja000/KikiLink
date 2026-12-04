@@ -42,6 +42,7 @@ afterEach(() => {
     "ChatRoomSetTarget",
     "InformationSheetLoadCharacter",
     "ServerSend",
+    "ServerChatRoomDataValidationRecord",
     "ServerRoomSearch",
     "ServerRoomJoin",
     "ChatRoomCanLeave",
@@ -274,6 +275,7 @@ describe("BCAdapter", () => {
     expect(adapter.getRecentBeeps()).toMatchObject([
       { peerNumber: 123, peerName: "Reina", content: "Recent hello", sentAt: 1000 },
     ]);
+    expect(adapter.getRecentBeeps(0)).toEqual([]);
   });
 
   it("uses the native account name of a room member without a nickname or friendship", () => {
@@ -871,6 +873,46 @@ describe("BCAdapter", () => {
     rejectNative?.(new Error("Late native wrapper failure"));
     await Promise.resolve();
     await Promise.resolve();
+  });
+
+  it("keeps an uncertain room creation attached to the account that sent it", async () => {
+    vi.useFakeTimers();
+    connectNativeTransport();
+    globalThis.Player = { MemberNumber: 101, CharacterID: "first", Name: "First", FriendNames: new Map(), OnlineSettings: {} };
+    globalThis.ServerSendBeepMessage = vi.fn();
+    globalThis.ServerPlayerIsInChatRoom = () => false;
+    globalThis.ChatRoomData = null;
+    globalThis.CurrentScreen = "MainHall";
+    globalThis.ServerChatRoomDataValidationRecord = Object.fromEntries(
+      ["Name", "Description", "Background", "Limit", "Space", "Language", "Game", "Admin", "Whitelist", "Ban", "Access", "Visibility", "BlockCategory"]
+        .map(key => [key, (value: unknown) => value]),
+    );
+    const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "2.0.12");
+    const draft = { name: "Fixture Room", description: "", background: "MainHall", capacity: 10,
+      searchSpace: "", language: "EN", access: "private", visibility: "unlisted" } as const;
+
+    try {
+      await adapter.start();
+      const creating = adapter.createRoom(draft, async () => {}, () => true);
+      const stopped = expect(creating).rejects.toThrow("observation stopped");
+      await Promise.resolve();
+      expect(ServerSend).toHaveBeenCalledWith("ChatRoomCreate", expect.objectContaining({ Admin: [101] }));
+      adapter.stop();
+      await stopped;
+
+      globalThis.Player = { ...Player, MemberNumber: 202, CharacterID: "second" };
+      await adapter.start();
+      expect(adapter.getRoomLeaveState().status).toBe("outside");
+      adapter.stop();
+
+      globalThis.Player = { ...Player, MemberNumber: 101, CharacterID: "first" };
+      await adapter.start();
+      expect(adapter.getRoomLeaveState()).toMatchObject({ status: "unavailable", message: expect.stringContaining("unconfirmed") });
+      await expect(adapter.createRoom(draft, async () => {}, () => true)).rejects.toThrow("still unconfirmed");
+      expect(ServerSend).toHaveBeenCalledOnce();
+    } finally {
+      adapter.stop();
+    }
   });
 
   it("surfaces native join failures without reporting a successful room sync", async () => {
@@ -1674,9 +1716,14 @@ describe("BCAdapter", () => {
         replacementListeners.get(event)?.delete(listener);
       }),
     };
+    const queuedOldBeep = [...listeners.get("AccountBeep") ?? []][0]!;
+    const oldPayload = { MemberNumber: 123, MemberName: "AccountReina", BeepType: null, Message: "Discard this old socket event" };
     globalThis.ServerSocket = replacementSocket as unknown as BCServerSocket;
+    queuedOldBeep(oldPayload);
     vi.advanceTimersByTime(2_001);
     expect(socket.off).toHaveBeenCalledTimes(6);
+    queuedOldBeep({ ...oldPayload });
+    expect(incoming).toHaveBeenCalledOnce();
     for (const listener of replacementListeners.get("AccountBeep") ?? []) {
       listener({
         MemberNumber: 123,
@@ -1687,8 +1734,16 @@ describe("BCAdapter", () => {
     }
     expect(incoming).toHaveBeenCalledTimes(2);
 
+    const queuedReplacementBeep = [...replacementListeners.get("AccountBeep") ?? []][0]!;
     adapter.stop();
     expect(replacementSocket.off).toHaveBeenCalledTimes(6);
+    try {
+      await adapter.start();
+      queuedReplacementBeep({ ...oldPayload });
+      expect(incoming).toHaveBeenCalledTimes(2);
+    } finally {
+      adapter.stop();
+    }
   });
 
   it("continues removing socket listeners and ModSDK hooks after individual cleanup failures", async () => {
@@ -1815,6 +1870,12 @@ describe("BCAdapter", () => {
     expect(incoming).toHaveBeenLastCalledWith(
       expect.objectContaining({ content: "Only once" }),
     );
+
+    globalThis.FriendListBeepLog.shift();
+    globalThis.FriendListBeepLog.push({ ...first, Time: new Date(), Message: "After rotating the log" });
+    vi.advanceTimersByTime(1_001);
+    expect(incoming).toHaveBeenCalledTimes(3);
+    expect(incoming).toHaveBeenLastCalledWith(expect.objectContaining({ content: "After rotating the log" }));
 
     adapter.stop();
     vi.useRealTimers();

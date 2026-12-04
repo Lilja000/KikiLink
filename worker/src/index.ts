@@ -364,18 +364,11 @@ async function forwardToCatbox(
   const suffix = createMultipartSuffix(boundary);
   const totalLength = preamble.byteLength + descriptor.bytes + suffix.byteLength;
   const stream = new FixedLengthStream(totalLength);
-  const pumping = pumpMultipart(
-    stream.writable,
-    initial,
-    preamble,
-    suffix,
-    descriptor.bytes,
-    signal,
-  );
+  const forwarding = new AbortController();
+  const forwardingSignal = AbortSignal.any([signal, forwarding.signal]);
 
-  let response: Response;
   try {
-    response = await fetch(CATBOX_ENDPOINT, {
+    const receiving = fetch(CATBOX_ENDPOINT, {
       method: "POST",
       headers: {
         Accept: "text/plain",
@@ -386,22 +379,33 @@ async function forwardToCatbox(
       credentials: "omit",
       redirect: "manual",
       referrerPolicy: "no-referrer",
-      signal,
+      signal: forwardingSignal,
+    }).then((response) => {
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new Error("Catbox rejected the upload");
+      }
+      return response;
     });
-    await pumping;
+    const pumping = pumpMultipart(
+      stream.writable,
+      initial,
+      preamble,
+      suffix,
+      descriptor.bytes,
+      forwardingSignal,
+    );
+    const [response] = await Promise.all([receiving, pumping]);
+    const responseText = await readBoundedText(response.body, MAX_CATBOX_RESPONSE_BYTES, forwardingSignal);
+    const url = normalizeCatboxResponse(responseText, descriptor.extension);
+    if (!url) throw new Error("Catbox returned an invalid link");
+    return url;
   } catch (error) {
-    await pumping.catch(() => undefined);
+    forwarding.abort();
+    // An early rejection may leave the writer waiting for an upstream reader that never started.
+    void stream.readable.cancel().catch(() => undefined);
     throw error;
   }
-
-  if (response.status < 200 || response.status >= 300) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error("Catbox rejected the upload");
-  }
-  const responseText = await readBoundedText(response.body, MAX_CATBOX_RESPONSE_BYTES, signal);
-  const url = normalizeCatboxResponse(responseText, descriptor.extension);
-  if (!url) throw new Error("Catbox returned an invalid link");
-  return url;
 }
 
 async function pumpMultipart(

@@ -111,12 +111,276 @@ describe("Cloud client account and migration boundaries", () => {
       await client.connect(true); expect(sendProof).not.toHaveBeenCalled();
     } finally { client.destroy(); }
   });
+  it("recovers the same BC account after a temporary loss of native authorization", async () => {
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let member: number | undefined = 101;
+    let exchanges = 0;
+    let release!: (value: Response) => void;
+    const sendProof = vi.fn(), pause = vi.fn(async () => {});
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => member,
+      isBlocked: () => false, sendProof, pageOrigin: "https://bc.example.test",
+      deviceStore: { load: async () => key, save: async () => {}, pause },
+      fetchImpl: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/v1/auth/device-challenges") return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+        if (path === "/v1/auth/device-exchange") return response({ memberNumber: 101, token: (++exchanges === 1 ? "a" : "b").repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+        if (path === "/v1/account/sessions") return new Promise<Response>(resolve => { release = resolve; });
+        return response({ authorization: new Headers(init?.headers).get("Authorization") });
+      } });
+    try {
+      await client.connect();
+      const stale = client.request("GET", "/v1/account/sessions");
+      const rejected = expect(stale).rejects.toMatchObject({ code: "session_changed" });
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      member = undefined;
+      expect(client.connected).toBe(false);
+      expect(client.connectionError).toBe("account_unavailable");
+      member = 101;
+      client.updateNativeAccountState();
+      await vi.waitFor(() => expect(client.connected).toBe(true));
+      release(response({ memberNumber: 101 }));
+      await rejected;
+      await expect(client.request("GET", "/v1/me")).resolves.toEqual({ authorization: `Bearer ${"b".repeat(43)}` });
+      expect(exchanges).toBe(2);
+      expect(pause).not.toHaveBeenCalled();
+      expect(sendProof).not.toHaveBeenCalled();
+    } finally { client.destroy(); }
+  });
+  it("resumes after the remaining authentication backoff when BC returns", async () => {
+    vi.useFakeTimers();
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let member = 101, exchanges = 0;
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => member,
+      isBlocked: () => false, sendProof: () => {}, pageOrigin: "https://bc.example.test",
+      deviceStore: { load: async () => key, save: async () => {}, pause: async () => {} },
+      fetchImpl: async url => {
+        if (String(url).endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+        if (String(url).endsWith("/device-exchange")) {
+          exchanges++;
+          return response({ memberNumber: 101, token: "a".repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+        }
+        return response({ error: "session_expired" }, 401);
+      } });
+    try {
+      await client.connect();
+      const read = () => client.request("GET", "/v1/me");
+      await expect(read()).rejects.toMatchObject({ status: 401 });
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(client.connected).toBe(true));
+      await expect(read()).rejects.toMatchObject({ status: 401 });
+      expect(client.retryDelay).toBe(5000);
+      member = -1;
+      expect(client.connected).toBe(false);
+      expect(client.connectionError).toBe("account_unavailable");
+      member = 101;
+      client.updateNativeAccountState();
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(exchanges).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(client.connected).toBe(true));
+      expect(exchanges).toBe(3);
+    } finally { client.destroy(); }
+  });
+  it("invalidates an outstanding private read after detecting sign-out in another tab", async () => {
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let paused = false;
+    let release!: (value: Response) => void;
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof: () => {}, pageOrigin: "https://bc.example.test",
+      deviceStore: { prepare: async () => paused ? "paused" : key, load: async () => key, save: async () => {}, pause: async () => {} },
+      fetchImpl: async url => {
+        if (String(url).endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+        if (String(url).endsWith("/device-exchange")) return response({ memberNumber: 101, token: "a".repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+        return new Promise<Response>(resolve => { release = resolve; });
+      } });
+    try {
+      await client.connect();
+      const pending = expect(client.request("GET", "/v1/account/sessions")).rejects.toMatchObject({ code: "session_changed" });
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      paused = true;
+      await client.connect(true, true);
+      release(response({ memberNumber: 101 }));
+      await pending;
+      expect(client.connected).toBe(false);
+      expect(client.connectionState).toBe("idle");
+    } finally { client.destroy(); }
+  });
+  it("renews an expired device challenge after sleep without revoking the device", async () => {
+    vi.useFakeTimers();
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let exchanges = 0;
+    const sendProof = vi.fn(), pause = vi.fn(async () => {});
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof, pageOrigin: "https://bc.example.test",
+      deviceStore: { load: async () => key, save: async () => {}, pause },
+      fetchImpl: async url => {
+        if (String(url).endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+        if (++exchanges === 2) return response({ error: "device_challenge_invalid" }, 401);
+        return response({ memberNumber: 101, token: "a".repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+      } });
+    try {
+      await client.connect();
+      await expect(client.connect(true, true)).rejects.toMatchObject({ code: "device_challenge_expired", status: 503 });
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(client.connectionState).toBe("connected"));
+      expect(exchanges).toBe(3);
+      expect(pause).not.toHaveBeenCalled();
+      expect(sendProof).not.toHaveBeenCalled();
+    } finally { client.destroy(); }
+  });
+  it.each(["headers", "body", "rejected token"] as const)("preserves the account during a routine renewal with pending %s", async stage => {
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let exchanges = 0;
+    let streams = 0;
+    let release!: () => void;
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof: () => {}, pageOrigin: "https://bc.example.test",
+      deviceStore: { load: async () => key, save: async () => {}, pause: async () => {} },
+      fetchImpl: async (url, init) => {
+        if (String(url).endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+        if (String(url).endsWith("/device-exchange")) return response({ memberNumber: 101, token: (++exchanges === 1 ? "a" : "b").repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+        if (String(url).endsWith("/events")) {
+          streams++;
+          return new Response(new ReadableStream({ start(controller) {
+            init!.signal!.addEventListener("abort", () => controller.error(init!.signal!.reason), { once: true });
+            controller.enqueue(new TextEncoder().encode("event: ready\ndata: {}\n\n"));
+          } }));
+        }
+        if (stage === "rejected token") return new Promise<Response>(resolve => { release = () => resolve(response({ error: "session_expired" }, 401)); });
+        if (stage === "headers") return new Promise<Response>(resolve => { release = () => resolve(response({ sent: true })); });
+        return new Response(new ReadableStream({ pull(controller) {
+          return new Promise<void>(resolve => { release = () => {
+            controller.enqueue(new TextEncoder().encode('{"sent":true}'));
+            controller.close(); resolve();
+          }; });
+        } }, { highWaterMark: 0 }));
+      } });
+    try {
+      await client.connect();
+      const hints = vi.fn();
+      client.subscribe(hints);
+      client.retainEvents();
+      const pending = client.request("POST", "/v1/direct/202/messages", { text: "Waiting for acknowledgement" });
+      const result = stage === "rejected token"
+        ? expect(pending).rejects.toMatchObject({ code: "session_changed" })
+        : expect(pending).resolves.toEqual({ sent: true });
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      await client.connect(true, true);
+      release();
+      await result;
+      expect(client.connected).toBe(true);
+      expect(streams).toBe(1);
+      expect(hints.mock.calls.map(([kind]) => kind)).not.toContain("session");
+      expect(hints.mock.calls.map(([kind]) => kind)).not.toContain("connection");
+    } finally { client.destroy(); }
+  });
+  it("keeps an upload acknowledgement after routine token renewal", async () => {
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let exchanges = 0;
+    const xhr = {
+      upload: {},
+      open: vi.fn(), send: vi.fn(), abort: vi.fn(), setRequestHeader: vi.fn(),
+      status: 201, responseURL: `${origin}/v1/media`, responseText: '{"created":true}',
+      onload: undefined as (() => void) | undefined,
+    };
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof: () => {}, pageOrigin: "https://bc.example.test",
+      xhrFactory: () => xhr as unknown as XMLHttpRequest,
+      deviceStore: { load: async () => key, save: async () => {}, pause: async () => {} },
+      fetchImpl: async url => String(url).endsWith("/device-challenges")
+        ? response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 })
+        : response({ memberNumber: 101, token: (++exchanges === 1 ? "a" : "b").repeat(43), expiresAt: Date.now() + 3600000, device: key.device }),
+    });
+    try {
+      await client.connect();
+      const upload = expect(client.upload("/v1/media", new Blob(["data"]))).resolves.toEqual({ created: true });
+      await vi.waitFor(() => expect(xhr.send).toHaveBeenCalledOnce());
+      await client.connect(true, true);
+      xhr.onload!();
+      await upload;
+      expect(xhr.abort).not.toHaveBeenCalled();
+    } finally { client.destroy(); }
+  });
+  it("recovers the session before loading media and keeps failed images from blocking messages", async () => {
+    let now = Date.now(), exchanges = 0;
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: now + 86400000 };
+    const sendProof = vi.fn();
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof, now: () => now, pageOrigin: "https://bc.example.test",
+      deviceStore: { load: async () => key, save: async () => {}, pause: async () => {} },
+      fetchImpl: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: now + 60000 });
+        if (path.endsWith("/device-exchange")) return response({ memberNumber: 101, token: (++exchanges === 1 ? "a" : "b").repeat(43), expiresAt: now + 3600000, device: key.device });
+        expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${"b".repeat(43)}`);
+        if (path === "/v1/media/unavailable") return response({ error: "unavailable" }, 503);
+        if (path === "/v1/media/avatar") return new Response("avatar", { headers: { "content-type": "image/webp" } });
+        return response({ sent: true });
+      } });
+    try {
+      await client.connect();
+      now += 3600001;
+      await expect(client.media("avatar").then(blob => blob.text())).resolves.toBe("avatar");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(client.media("unavailable")).rejects.toMatchObject({ status: 503 });
+      }
+      await expect(client.request("POST", "/v1/direct/202/messages", { text: "Hi" })).resolves.toEqual({ sent: true });
+      expect(client.retryDelay).toBe(0);
+      expect(exchanges).toBe(2);
+      expect(sendProof).not.toHaveBeenCalled();
+    } finally { client.destroy(); }
+  });
+  it("keeps explicit sign-out in control when an automatic renewal finishes concurrently", async () => {
+    const key = await createDeviceKey();
+    key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
+    let exchanges = 0;
+    let releaseRenewal!: () => void;
+    let releaseLogout!: () => void;
+    const pause = vi.fn(async () => {});
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/device-challenges")) return response({ challengeId: crypto.randomUUID(), nonce: "n".repeat(43), expiresAt: Date.now() + 60000 });
+      if (path.endsWith("/device-exchange")) {
+        if (++exchanges === 1) return response({ memberNumber: 101, token: "a".repeat(43), expiresAt: Date.now() + 3600000, device: key.device });
+        return new Promise<Response>(resolve => { releaseRenewal = () => resolve(response({ memberNumber: 101, token: "b".repeat(43), expiresAt: Date.now() + 3600000, device: key.device })); });
+      }
+      expect(path).toBe("/v1/auth/logout");
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${"a".repeat(43)}`);
+      return new Promise<Response>(resolve => { releaseLogout = () => resolve(response({})); });
+    });
+    const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => 101,
+      isBlocked: () => false, sendProof: () => {}, pageOrigin: "https://bc.example.test", fetchImpl,
+      deviceStore: { load: async () => key, save: async () => {}, pause } });
+    try {
+      await client.connect();
+      const renewal = expect(client.connect(true, true)).rejects.toMatchObject({ code: "session_changed" });
+      await vi.waitFor(() => expect(releaseRenewal).toBeTypeOf("function"));
+      const logout = expect(client.logout()).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(releaseLogout).toBeTypeOf("function"));
+      releaseRenewal(); await renewal;
+      releaseLogout(); await logout;
+      expect(client.connected).toBe(false);
+      expect(client.connectionState).toBe("idle");
+      expect(pause).toHaveBeenCalledOnce();
+      const requests = fetchImpl.mock.calls.length;
+      await client.connect(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(requests);
+    } finally { client.destroy(); }
+  });
   it.each(["recover", "destroy", "logout", "account-switch"])("backs off persistent event authentication rejection despite successful renewal and other endpoints: %s", async action => {
     vi.useFakeTimers();
     const key = await createDeviceKey();
     key.device = { id: crypto.randomUUID(), expiresAt: Date.now() + 86400000 };
     let exchanges = 0, allowEvents = false, member = 101;
     const attempts: number[] = [];
+    const ready = vi.fn();
     const sendProof = vi.fn();
     const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
@@ -136,7 +400,10 @@ describe("Cloud client account and migration boundaries", () => {
     const client = new CloudClient({ origin, memberNumber: 101, getMemberNumber: () => member, isBlocked: () => false, sendProof, fetchImpl,
       pageOrigin: "https://bc.example.test", deviceStore: { load: async () => key, save: async () => {}, pause: async () => {} } });
     // Real consumers bootstrap other authenticated resources after each session.
-    client.subscribe(kind => { if (kind === "session" && client.connected) void client.request("GET", "/v1/me").catch(() => {}); });
+    client.subscribe(kind => {
+      if (kind === "session" && client.connected) void client.request("GET", "/v1/me").catch(() => {});
+      if (kind === "ready") ready();
+    });
     try {
       await client.connect(); client.retainEvents();
       await vi.advanceTimersByTimeAsync(1000);
@@ -157,12 +424,24 @@ describe("Cloud client account and migration boundaries", () => {
         expect(sendProof).not.toHaveBeenCalled();
         return;
       }
-      await vi.advanceTimersByTimeAsync(120000);
-      expect(attempts.length).toBeLessThanOrEqual(7);
-      for (let i = 2; i < attempts.length; i++) expect(attempts[i]! - attempts[i - 1]!).toBeGreaterThanOrEqual(Math.min(60000, 5000 * 2 ** (i - 2)));
+      // Wait for each real WebCrypto signature before moving the fake clock to
+      // the next deadline, so we test backoff without expiring a challenge in flight.
+      const advanceToNextAttempt = async () => {
+        await vi.waitFor(() => expect(client.retryDelay).toBeGreaterThan(0));
+        const count = attempts.length;
+        await vi.advanceTimersByTimeAsync(client.retryDelay - 1);
+        expect(attempts).toHaveLength(count);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.waitFor(() => expect(attempts).toHaveLength(count + 1));
+      };
+      for (const delay of [5000, 10000, 20000, 40000, 60000]) {
+        await advanceToNextAttempt();
+        expect(attempts.at(-1)! - attempts.at(-2)!).toBeGreaterThanOrEqual(delay);
+      }
       allowEvents = true;
-      await vi.advanceTimersByTimeAsync(60000);
-      await vi.waitFor(() => expect(client.connected).toBe(true));
+      await advanceToNextAttempt();
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+      expect(client.connected).toBe(true);
       expect(sendProof).not.toHaveBeenCalled();
       // An actual ready event resets rejection backoff for a later independent outage.
       const recovered = attempts.length;

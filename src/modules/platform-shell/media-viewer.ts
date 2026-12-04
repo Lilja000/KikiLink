@@ -90,6 +90,7 @@ export class MediaViewer {
 
   refresh(): void {
     if (!this.element.open) return;
+    if (!this.element.isConnected || this.element.closest("[hidden]")) { this.close(); return; }
     const items = this.#read(), index = items.findIndex(item => item.id === this.#id);
     if (index < 0) { this.close(); return; }
     this.#navigation(index, items.length);
@@ -164,23 +165,24 @@ export class MediaViewer {
     this.#stage.dataset.state = "loading"; this.#stage.setAttribute("aria-busy", "true");
     this.#stage.append(element("p", { text: "Loading image…" }));
     const controller = new AbortController(); this.#controller = controller;
+    const current = () => !controller.signal.aborted && epoch === this.#epoch && this.element.open && this.element.isConnected;
     try {
       const lease = await item.load(controller.signal);
-      if (controller.signal.aborted || epoch !== this.#epoch || !this.element.open || !this.#read().some(row => row.id === item.id)) { lease.release(); return; }
+      if (!current() || !this.#read().some(row => row.id === item.id)) { lease.release(); return; }
       this.#lease = lease;
       const img = element("img", { alt: this.#album ? item.caption || item.title : item.title }); img.decoding = "async"; img.referrerPolicy = "no-referrer";
       const fail = () => {
-        if (epoch !== this.#epoch || !this.element.open) return;
+        if (!current()) return;
         this.#lease?.release(); this.#lease = undefined; this.#error("Image unavailable or link expired.");
       };
       img.addEventListener("error", fail, { once: true });
       img.addEventListener("load", () => {
-        if (epoch !== this.#epoch || !this.element.open) return;
+        if (!current()) return;
         this.#stage.dataset.state = "ready"; this.#stage.removeAttribute("aria-busy"); this.#size.disabled = false;
       }, { once: true });
       img.src = lease.url; this.#stage.replaceChildren(img);
     } catch (error) {
-      if (controller.signal.aborted || epoch !== this.#epoch || !this.element.open) return;
+      if (!current()) return;
       this.#error(error instanceof Error ? error.message : "The image could not be loaded.");
     }
   }

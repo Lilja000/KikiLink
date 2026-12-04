@@ -111,3 +111,17 @@ it('ignores an author control retained after its conversation or account changes
   ownAuthor.click();expect(profile.open).toBe(false);
   expect(h.adapter.sendBeep).not.toHaveBeenCalled();
 });
+
+it('replaces an old numeric identity when opening a Direct conversation with a known name', async () => {
+  const h = await setup(72385, 202);
+  const peer = 303;
+  vi.spyOn(h.adapter, 'getMemberName').mockImplementation(member => `Member ${member}`);
+  await h.service.ensureConversation(peer, String(peer));
+  await h.view.openChat(peer, 'Reina');
+  expect(h.root.querySelector('.kl-chat-name')?.textContent).toBe('Reina');
+  expect((await h.service.getConversation(peer))?.peerName).toBe('Reina');
+
+  await h.view.openChat(peer, `Member ${peer}`);
+  expect(h.root.querySelector('.kl-chat-name')?.textContent).toBe('Reina');
+  expect((await h.service.getConversation(peer))?.peerName).toBe('Reina');
+});
