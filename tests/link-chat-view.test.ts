@@ -86,9 +86,9 @@ describe("LinkChatView", () => {
     expect(indicator.getAttribute("aria-hidden")).toBe("true");
     const sent = await service.updateDelivery(123, "cloud-out:test", { delivery: "sent" });
     await view.onMessage(123, false, sent);
-    expect(indicator.dataset.state).toBe("pending");
-    expect(indicator.hasAttribute("title")).toBe(false);
-    expect(indicator.getAttribute("aria-hidden")).toBe("true");
+    expect(indicator.dataset.state).toBe("sent");
+    expect(indicator.title).toBe("Sent to Cloud");
+    expect(indicator.hasAttribute("aria-hidden")).toBe(false);
     const delivered = await service.updateDelivery(123, "cloud-out:test", { delivery: "delivered" });
     await view.onMessage(123, false, delivered);
     expect(indicator.dataset.state).toBe("sent");

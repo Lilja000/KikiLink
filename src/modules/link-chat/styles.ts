@@ -4104,8 +4104,9 @@ select:focus-visible {
 .kl-image-file-privacy-icon .kl-icon { width: 16px; height: 16px; }
 .kl-local-image-thumbnail { width: 54px; height: 54px; flex: 0 0 auto; object-fit: cover; border-radius: 10px; background: #09090a; }
 .kl-message-content { line-height: 1.48; unicode-bidi: plaintext; white-space: pre-wrap; }
-.kl-message-link { color: #efc56c; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor, transparent 48%); text-underline-offset: 2px; }
-.kl-message-row[data-direction="outgoing"] .kl-message-link { color: var(--kl-accent-foreground); }
+a.kl-message-link, a.kl-image-open { color: #69c5ff; color: light-dark(#006ab0, #69c5ff); overflow-wrap: anywhere; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor, transparent 48%); text-underline-offset: 2px; }
+a:is(.kl-message-link, .kl-image-open):is(:hover, :focus-visible) { text-decoration-color: currentColor; }
+:host .kl-panel:not([data-platform-preview="true"]) .kl-message-row[data-direction="outgoing"] .kl-message-link { color: #bce7ff; }
 .kl-message-media { display: grid; gap: 7px; margin-top: 8px; }
 .kl-message-content[data-media-only="true"] .kl-message-media { margin-top: 0; }
 .kl-image-card { width: 100%; min-width: 0; max-width: 720px; margin: 0; overflow: hidden; border: 1px solid color-mix(in srgb, var(--kl-border-strong), transparent 12%); border-radius: 12px; background: var(--kl-surface); color: var(--kl-text); }
@@ -4119,7 +4120,7 @@ select:focus-visible {
 .kl-image-load { margin-top: 6px; }
 .kl-image-caption { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding: 7px 9px; color: var(--kl-muted); font-size: var(--kl-type-xs); }
 .kl-image-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kl-image-open { flex: 0 0 auto; color: var(--kl-gold); text-decoration: none; }
+.kl-image-open { flex: 0 0 auto; }
 .kl-gallery-grid {
   min-height: 0;
   display: grid;

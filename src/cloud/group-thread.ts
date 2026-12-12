@@ -24,7 +24,7 @@ import { kikiIcon } from "../modules/link-chat/icons";
 import { bindClockText } from "../core/time-format";
 import { messageReceiptIndicator, updateMessageReceipt } from "../modules/link-chat/message-receipt";
 import { TEXT_FORMAT_HINT } from "../modules/link-chat/text-format";
-import { parseMessageLinks } from "../modules/link-chat/media";
+import { messageLink, parseMessageLinks } from "../modules/link-chat/media";
 import type { CloudGroup, CloudMessage, CloudPage, CloudGroupLive } from "./types";
 import { appendMentionText, shiftMentions } from './mentions';
 import { MentionPicker } from './mention-picker';
@@ -782,7 +782,7 @@ export class CloudGroupThread {
     const reply = message.text ? parseInlineReplyContext(message.text) : undefined;
     if (reply) content.append(replyPreview(reply));
     const text = reply?.content ?? message.text ?? "Message removed";
-    appendMentionText(content, text, parseMessageLinks(text), undefined,
+    appendMentionText(content, text, parseMessageLinks(text), link => messageLink(text, link),
       shiftMentions(message.mentions, (message.text?.length ?? 0) - text.length),
       member => { if (!this.ui.options.isBlocked(member)) this.ui.options.openProfile(member, `Member ${member}`); });
     const bubble = element("div", { className: "kl-group-message-bubble kl-message-bubble" }, content);

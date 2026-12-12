@@ -5,6 +5,7 @@ export function createFeedFixture({ profile, now, friends, params, ownMember = 1
   const reactions = (count = 0) => ({ counts: count ? [{ reaction: 'heart', count }] : [], mine: null });
   const post = (id, author, text, extra = {}) => ({
     id, author, profile: profile(author), text, revision: 1,
+    ...(params.get("legacy") === "1" ? {} : { viewCount: 0, viewed: false }),
     createdAt: now - (9 - id) * 3600000, updatedAt: now - 60000,
     mediaIds: [], spoilerMediaIds: [], reactions: reactions(), commentCount: 0,
     bookmarked: false, hidden: false, watching: false, poll: null, ...extra,
@@ -46,6 +47,14 @@ export function createFeedFixture({ profile, now, friends, params, ownMember = 1
     if (!/^\/v1\/(feed(?:\/|$)|comments\/|reactions\/)/u.test(p) || p === '/v1/feed/unread') return undefined;
     const latency = Math.min(3000, Math.max(0, Number(params.get('latency')) || 0));
     if (latency && m !== 'GET') await new Promise(resolve => setTimeout(resolve, latency));
+    if (p === '/v1/feed/views' && m === 'PUT') {
+      const items = posts.filter(item => body.ids.includes(item.id) && item.author !== ownMember && !item.hidden);
+      for (const item of items) {
+        if (!item.viewed) item.viewCount++;
+        item.viewed = true;
+      }
+      return json({ items: items.map(({ id, viewCount }) => ({ id, viewCount })) });
+    }
     if (p === '/v1/feed' && m === 'GET') {
       const filter = url.searchParams.get('filter') || 'all';
       const query = (url.searchParams.get('q') || '').toLowerCase();

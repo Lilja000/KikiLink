@@ -41,6 +41,7 @@ import { element, focusedElement } from '../../utils/dom';
 import { MessageAudio } from '../../cloud/message-audio';
 import { MessageReactions } from '../../cloud/message-reactions';
 import { MentionPicker } from '../../cloud/mention-picker';
+import { messageLink, parseMessageLinks } from '../link-chat/media';
 import { appendMentionText } from '../../cloud/mentions';
 import { bindClockText, formatClockTime } from '../../core/time-format';
 import type { MessageMention } from '../../core/types';
@@ -1962,7 +1963,8 @@ export class CommunitiesPage {
         m.createdAt - previous.createdAt < 300_000 && localDay(previous.createdAt) === localDay(m.createdAt);
       previous = m;
       const name = memberDisplayName(m.author, this.options.name(m.author), this.client.peekProfile?.(m.author), this.client.memberNumber);
-      const text = element('p'); appendMentionText(text,m.text,[],undefined,m.mentions,this.options.openProfile);
+      const text = element('p');
+      appendMentionText(text, m.text, parseMessageLinks(m.text), link => messageLink(m.text, link), m.mentions, this.options.openProfile);
       const author = this.options.openProfile
         ? this.#button(`channel-author-${m.id}`, name, () => this.options.openProfile?.(m.author))
         : element('strong', { text: name });

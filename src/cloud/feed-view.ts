@@ -11,6 +11,7 @@ import { CloudError } from "./client";
 import { FeedReadRecovery, feedRecoveryConflict, type FeedReadAccess } from './feed-read-recovery';
 import { SocialUI, REACTIONS, type Reaction } from "./social-ui";
 import { kikiIcon } from "../modules/link-chat/icons";
+import { FeedViews, showViewCount } from "./feed-views";
 import { FeedCommentsDialog } from "./feed-comments-dialog";
 import { ContentDialog } from "../modules/link-chat/content-dialog";
 import { bindContextMenuGesture } from "../utils/context-menu-gesture";
@@ -172,7 +173,33 @@ export class CloudFeedView {
   #promotionTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #discussion = element("section", { className: "kl-cloud-card kl-feed-discussions", ariaLabel: "From your circle" });
 
-  readonly #onVisible = () => this.observeFresh();
+  readonly #views = new FeedViews(
+    () => !!this.#readAccess?.current() && !this.#recoveryHold && (this.options.savedOnly || (this.options.canRead?.() ?? true)),
+    ids => this.#recordViews(ids),
+  );
+  readonly #onVisible = () => {
+    this.#views.visibilityChanged();
+    this.observeFresh();
+  };
+  async #recordViews(ids: number[]): Promise<void> {
+    const access = this.#readAccess;
+    if (!access?.current()) return;
+    try {
+      const result = await access.request<{ items: { id: number; viewCount: number }[] }>("PUT", "/v1/feed/views", { ids });
+      if (access !== this.#readAccess || !access.current()) return;
+      for (const item of result.items) {
+        const post = this.#loaded.get(item.id);
+        if (!post || !ids.includes(item.id) || !Number.isSafeInteger(item.viewCount)) continue;
+        post.viewed = true;
+        post.viewCount = Math.max(post.viewCount ?? 0, item.viewCount);
+        const footer = this.element.querySelector<HTMLElement>(`[data-post-id="${post.id}"] .kl-feed-post-actions`);
+        if (footer) showViewCount(footer, post.viewCount);
+      }
+    } catch (error) {
+      // A missed view can be retried on the next visit without interrupting reading.
+      if (access === this.#readAccess && feedRecoveryConflict(error)) this.#holdFeed();
+    }
+  }
   readonly #queueVisibility = () => {
     if (this.#visibilityFrame !== undefined) return;
     this.#visibilityFrame = requestAnimationFrame(() => {
@@ -360,6 +387,7 @@ export class CloudFeedView {
     update();
   }
   async openPost(id: number, commentId?: number, observedGeneration?: string): Promise<void> {
+    this.#views.stop();
     this.#readTask = undefined; this.#readAccess = undefined; this.#syncTask = undefined;
     this.#mentions.close();
     this.#stopAsideSizing?.();
@@ -443,7 +471,7 @@ export class CloudFeedView {
     if (composer?.element.parentElement === this.element) this.#draftHost.#disposeComposer();
     this.#reactionDialog.close(); this.#postDialog.close(); this.#commentsDialog?.close();
   }
-  pause(): void { this.#readAccess = undefined; this.#readTask = undefined; this.#syncTask = undefined; this.#stopAsideSizing?.(); this.#stopObserving(); this.#fresh = undefined; clearTimeout(this.#promotionTimer); this.closeDialogs(); this.#generation++; this.#syncPosts = undefined; if (!this.#composeDialog) this.#releasePreviews(); this.#clearPollViews(); }
+  pause(): void { this.#views.stop(); this.#readAccess = undefined; this.#readTask = undefined; this.#syncTask = undefined; this.#stopAsideSizing?.(); this.#stopObserving(); this.#fresh = undefined; clearTimeout(this.#promotionTimer); this.closeDialogs(); this.#generation++; this.#syncPosts = undefined; if (!this.#composeDialog) this.#releasePreviews(); this.#clearPollViews(); }
   clear(): void {
     this.#interactions.clear();
     this.#disposeComposer();
@@ -540,6 +568,7 @@ export class CloudFeedView {
     this.#draftStatus.dataset.error = String(this.#draftStore?.status === "error");
   }
   async render(features: SocialFeatures = {}, currentHistory = false): Promise<void> {
+    this.#views.stop();
     this.#readTask = undefined; this.#readAccess = undefined; this.#syncTask = undefined;
     this.#mentions.close();
     this.#stopAsideSizing?.();
@@ -1342,6 +1371,8 @@ export class CloudFeedView {
     comments.classList.add("kl-post-comments-button");
     if (this.options.platformPreview && post.commentCount !== undefined) comments.querySelector("span")!.textContent = String(post.commentCount);
     const footer = element("footer", { className: "kl-feed-post-actions" }, this.#reactions("post", post.id, post.reactions), comments, quickSave);
+    showViewCount(footer, post.viewCount);
+    this.#views.watch(card, post, this.ui.options.client.memberNumber);
     card.append(footer); this.#highlightPost(card, post); this.#setPostArchive(card, post); return card;
   }
   #postPoll(card: HTMLElement, post: CloudPost): void {
@@ -1445,7 +1476,12 @@ export class CloudFeedView {
     const communityChanged = next.community?.id !== post.community?.id || next.community?.name !== post.community?.name;
     const preferenceChanged = post.bookmarked !== next.bookmarked || post.hidden !== next.hidden || post.watching !== next.watching;
     const commentsChanged = post.commentCount !== next.commentCount;
+    // A refresh started before the view acknowledgement may finish after it.
+    if (post.viewed) next.viewed = true;
+    if (post.viewCount !== undefined) next.viewCount = Math.max(post.viewCount, next.viewCount ?? 0);
     Object.assign(post, next);
+    const footer = card.querySelector<HTMLElement>(":scope > .kl-feed-post-actions");
+    if (footer) showViewCount(footer, post.viewCount);
     if (!next.community) delete post.community;
     if (communityChanged || archiveChanged) this.#updatePostCommunity(card, post);
     this.#highlightPost(card, post);

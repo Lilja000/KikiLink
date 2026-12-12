@@ -31,7 +31,7 @@ export interface MessageLink {
   image: boolean;
 }
 
-const URL_PATTERN = /https:\/\/[^\s<>"'[\]]+/giu;
+const URL_PATTERN = /(?:https?:\/\/|(?<![\p{L}\p{N}_@./:-])www\.)[^\s<>"'[\]]+/giu;
 const IMAGE_EXTENSION = /\.(?:gif|jpe?g|png|webp)$/iu;
 const TRAILING_PUNCTUATION = /[),.;!?\]}]+$/u;
 
@@ -40,16 +40,49 @@ export function parseMessageLinks(message: string): MessageLink[] {
   for (const match of message.matchAll(URL_PATTERN)) {
     if (match.index === undefined) continue;
     const candidate = trimTrailingPunctuation(match[0]);
-    const url = normalizeHttpsUrl(candidate);
+    const url = normalizeMessageUrl(candidate);
     if (!url) continue;
     links.push({
       start: match.index,
       end: match.index + candidate.length,
       url,
-      image: isDirectImageUrl(url),
+      image: /^https:/iu.test(candidate) && isDirectImageUrl(url),
     });
   }
   return links;
+}
+
+export function normalizeMessageUrl(value: string): string | null {
+  if (!value || value.length > 900) return null;
+  try {
+    const url = new URL(/^www\./iu.test(value) ? "https://" + value : value);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || !url.hostname) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function messageLink(text: string, link: Pick<MessageLink, "start" | "end" | "url">): HTMLAnchorElement {
+  const anchor = document.createElement("a");
+  anchor.className = "kl-message-link";
+  anchor.textContent = text.slice(link.start, link.end);
+  anchor.href = link.url;
+  anchor.target = "_blank";
+  anchor.rel = "noopener noreferrer nofollow";
+  anchor.referrerPolicy = "no-referrer";
+  return anchor;
+}
+
+export function linkedParagraph(text: string): HTMLParagraphElement {
+  const paragraph = document.createElement("p");
+  let offset = 0;
+  for (const link of parseMessageLinks(text)) {
+    paragraph.append(text.slice(offset, link.start), messageLink(text, link));
+    offset = link.end;
+  }
+  paragraph.append(text.slice(offset));
+  return paragraph;
 }
 
 export function normalizeImageUrl(value: string): string | null {
@@ -72,14 +105,7 @@ export function isDirectImageUrl(value: string): boolean {
 }
 
 function normalizeHttpsUrl(value: string): string | null {
-  if (!value || value.length > 900) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || !url.hostname) return null;
-    return url.href;
-  } catch {
-    return null;
-  }
+  return /^https:/iu.test(value) ? normalizeMessageUrl(value) : null;
 }
 
 function trimTrailingPunctuation(value: string): string {

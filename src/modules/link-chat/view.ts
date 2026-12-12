@@ -227,14 +227,14 @@ import { profileOptions } from "../platform-shell/profile-controls";
 import { ProfileCommunities } from "../platform-shell/profile-communities";
 import { ProfilePreferences } from "../platform-shell/profile-preferences";
 import { INBOX_STYLES } from "../platform-shell/inbox-styles";
-import { MEDIA_HOST_LABELS, normalizeImageUrl, parseMessageLinks } from "./media";
+import { MEDIA_HOST_LABELS, linkedParagraph, messageLink, normalizeImageUrl, parseMessageLinks } from "./media";
 import { parseInlineReplyContext } from "./message-reply";
 import { messageActions, copyMessageText as copyText, shouldSendMessage } from "./message-controls";
 import { ReplyComposer, replyPreview } from "./reply-composer";
 import { MentionPicker } from '../../cloud/mention-picker';
 import { MessageInteraction } from "./message-interaction";
 import { TEXT_FORMAT_HINT } from "./text-format";
-import { directReceiptState, messageReceiptIndicator, updateMessageReceipt } from "./message-receipt";
+import { outgoingReceipt, messageReceiptIndicator, updateMessageReceipt } from "./message-receipt";
 import {
   bindClockText,
   bindClockTitle,
@@ -8324,7 +8324,7 @@ export class LinkChatView {
           "section",
           { className: "kl-addon-profile-bio" },
           element("span", { className: "kl-addon-profile-bio-label", text: "BIO" }),
-          element("p", { text: snapshot.bio ?? "" }),
+          linkedParagraph(snapshot.bio ?? ""),
           this.#platformUi && tags.length ? element("div", { className: "kl-platform-profile-tags" }, ...tags.map(text => element("span", { text }))) : null,
         )
       : null;
@@ -8514,7 +8514,8 @@ export class LinkChatView {
           ? profileSectionLocked("kl-profile-about-locked", "About is private", "The profile owner controls who can see this section.")
           : profileSectionLocked("kl-profile-about-locked", "About is unavailable", "Access to this section could not be verified.");
       } else {
-        const aboutText = element("p", { className: "kl-profile-section-note", text: snapshot.bio || "No bio yet." });
+        const aboutText = linkedParagraph(snapshot.bio || "No bio yet.");
+        aboutText.className = "kl-profile-section-note";
         const publicTags = element("div", { className: "kl-platform-profile-tags" }, ...tags.map(text => element("span", { text })));
         const details = element("dl", { className: "kl-profile-details" });
         appendProfileDetails(details, cloudProfile);
@@ -17810,21 +17811,9 @@ export class LinkChatView {
       ], undefined, true);
     } : undefined);
     const time = bindClockText(element("time", { className: "kl-message-time" }), message.sentAt);
-    // Cloud metadata from older local builds may not contain clientMessageId,
-    // while a confirmed server acceptance/delivery/read state is authoritative.
-    const cloudOutgoing = message.direction === "outgoing" && Boolean(
-      message.clientMessageId || message.cloudId ||
-      message.delivery === "sent" ||
-      directReceiptState(message.delivery),
-    );
-    const stamp = cloudOutgoing
+    const stamp = message.direction === "outgoing"
       ? element("span", { className: "kl-message-stamp", ariaLabel: "Message time and receipt" },
-          time,
-          messageReceiptIndicator(
-            directReceiptState(message.delivery),
-            "Read by recipient",
-            "Delivered to recipient",
-          ))
+          time, messageReceiptIndicator(...outgoingReceipt(message)))
       : time;
     const meta = element(
       "div",
@@ -17894,13 +17883,7 @@ export class LinkChatView {
     const time = row.querySelector<HTMLElement>(".kl-message-time");
     if (time && time.dataset.klClockAt !== String(message.sentAt)) bindClockText(time, message.sentAt);
     const indicator = row.querySelector<HTMLElement>(".kl-message-receipt");
-    const state = directReceiptState(message.delivery);
-    if (indicator && indicator.dataset.state !== (state ?? "pending")) updateMessageReceipt(
-      indicator,
-      state,
-      "Read by recipient",
-      "Delivered to recipient",
-    );
+    if (indicator) updateMessageReceipt(indicator, ...outgoingReceipt(message));
     const existingRetry = row.querySelector(".kl-message-retry-actions");
     const retryActions = this.#messageRetryActions(message);
     if (retryActions && !existingRetry) row.querySelector(".kl-message-meta")?.append(retryActions);
@@ -18227,15 +18210,7 @@ export class LinkChatView {
     appendMentionText(body, visibleContent, links, (link) => {
       if (link.image && !imageUrls.includes(link.url) && imageUrls.length < 2) imageUrls.push(link.url);
       if (link.image && previewsEnabled) return undefined;
-      const anchor = element("a", {
-        className: "kl-message-link",
-        text: visibleContent.slice(link.start, link.end),
-      });
-      anchor.href = link.url;
-      anchor.target = "_blank";
-      anchor.rel = "noopener noreferrer nofollow";
-      anchor.referrerPolicy = "no-referrer";
-      return anchor;
+      return messageLink(visibleContent, link);
     }, shiftMentions(mentions, content.length - visibleContent.length), member => { void this.#openAddonProfile(member, this.adapter.getMemberName(member)); });
 
     if (imageUrls.length === 0 || !previewsEnabled) return body;

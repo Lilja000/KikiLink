@@ -221,6 +221,8 @@ ${FEED_IDENTITY_STYLES}
 .kl-feed-undo>.kl-social-icon-button { width:30px; height:30px; min-height:30px; }
 .kl-feed-edit-media { display:flex; flex-wrap:wrap; gap:12px; }
 .kl-feed-post-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding-top:10px; border-top:1px solid var(--kl-border); }
+.kl-feed-views { display:inline-flex; align-items:center; gap:4px; flex:none; margin-inline-start:auto; color:var(--kl-muted); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.kl-feed-views > .kl-icon { width:16px; height:16px; }
 .kl-feed-post-actions>.kl-social-button { border-color:transparent; background:transparent; font-size:12px; color:var(--kl-muted); }
 .kl-reactions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
 .kl-cloud .kl-reaction { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-width:44px; min-height:44px; padding:5px 8px; border:1px solid var(--kl-border); border-radius:22px; font-size:12px; font-weight:600; background:transparent; color:var(--kl-muted); cursor:pointer; }
@@ -686,7 +688,8 @@ ${APPEARANCE_STYLES}
 .kl-platform-feed .kl-feed-post-actions .kl-reaction-picker > summary { width:36px; padding-inline:6px; }
 .kl-platform-feed .kl-feed-post-actions .kl-reaction-picker > summary .kl-icon { width:21px; height:21px; }
 .kl-cloud .kl-platform-feed .kl-feed-post-actions > :is(.kl-post-comments-button,.kl-feed-quick-save) { border:1px solid var(--kl-border); background:transparent; color:var(--kl-muted); }
-.kl-cloud .kl-platform-feed .kl-feed-quick-save { margin-inline-start:auto; width:34px; }
+.kl-cloud .kl-platform-feed .kl-feed-quick-save { width:34px; }
+.kl-cloud .kl-platform-feed .kl-feed-quick-save:last-child { margin-inline-start:auto; }
 .kl-cloud .kl-platform-feed .kl-feed-post-actions > .kl-feed-quick-save[aria-pressed="true"] { color:var(--kl-text); border-color:color-mix(in srgb,var(--kl-accent) 48%,var(--kl-border)); background:color-mix(in srgb,var(--kl-accent) 12%,var(--kl-surface)); }
 .kl-cloud .kl-platform-feed :is(.kl-feed-search-clear,.kl-post-comments-button,.kl-feed-quick-save,.kl-reaction-picker > summary):hover { color:var(--kl-text); background:var(--kl-surface-hover); }
 .kl-platform-feed .kl-feed-posts .kl-feed-empty { justify-items:center; gap:12px; padding:24px 16px; border:0; }

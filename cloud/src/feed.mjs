@@ -71,6 +71,28 @@ export class Feed {
         )?.reaction ?? null,
     };
   }
+  recordViews(actor, ids) {
+    // Recheck access inside the write transaction, including posts removed
+    // or blocked while a batch was waiting on the client.
+    return this.db.transaction(() => {
+      const visible = this.db.all(
+        `SELECT p.id, p.view_count FROM posts p JOIN users u ON u.member_number=p.author
+         WHERE p.id IN (${ids.map(() => "?").join(",")}) AND p.deleted_at IS NULL
+         AND u.disabled=0 AND p.author<>?
+         AND NOT EXISTS(SELECT 1 FROM blocks WHERE (owner=? AND target=p.author) OR (target=? AND owner=p.author))
+         AND NOT EXISTS(SELECT 1 FROM feed_preferences WHERE owner=? AND post_id=p.id AND hidden=1)`,
+        ...ids, actor, actor, actor, actor,
+      );
+      const items = visible.map(post => {
+        const { changes } = this.db.run(
+          "INSERT INTO feed_views(post_id,member_number) VALUES(?,?) ON CONFLICT DO NOTHING",
+          post.id, actor,
+        );
+        return { id: post.id, viewCount: post.view_count + changes };
+      });
+      return { items };
+    });
+  }
   views(actor, rows) {
     const metadata = this.tools.metadataMany(actor, rows);
     return rows.map(row => this.view(actor, row, metadata.get(row.id)));
@@ -80,6 +102,7 @@ export class Feed {
       ...this.highlights.metadata(p.id),
       ...(toolsMetadata ?? this.tools.metadata(actor, p.id)),
       id: p.id,
+      viewCount: p.view_count,
       author: p.author,
       profile: this.profileSummary(actor, p.author),
       text: this.keys.open(p.payload, `post:${p.id}`),
@@ -252,6 +275,7 @@ export class Feed {
       this.db.run("DELETE FROM feed_media WHERE post_id=?", id);
       this.db.run("DELETE FROM feed_pins WHERE post_id=?", id);
       this.db.run("DELETE FROM feed_preferences WHERE post_id=?", id);
+      this.db.run("DELETE FROM feed_views WHERE post_id=?", id);
       this.db.run("DELETE FROM feed_polls WHERE post_id=?", id);
       this.db.run(
         "DELETE FROM reactions WHERE (target_type='post' AND target_id=?) OR (target_type='comment' AND target_id IN (SELECT id FROM comments WHERE post_id=?))",

@@ -8,7 +8,7 @@ import { kikiIcon } from "./icons";
 import { syncDateSeparators } from "./date-separators";
 import { bindClockText } from "../../core/time-format";
 import { appendFormattedText, TEXT_FORMAT_HINT } from "./text-format";
-import { parseMessageLinks } from "./media";
+import { messageLink, parseMessageLinks } from "./media";
 import { knownChatPeerName } from "./chat-service";
 import {
   GROUP_MESSAGE_MAX_CONTENT,
@@ -1818,7 +1818,7 @@ export class GroupChatPanel {
         // A host renderer must never make the transcript unusable; plain text is always safe.
       }
     }
-    if (!rendered) appendFormattedText(content, message.content, parseMessageLinks(message.content));
+    if (!rendered) appendFormattedText(content, message.content, parseMessageLinks(message.content), link => messageLink(message.content, link));
     item.append(authorTarget, meta, content);
     return item;
   }

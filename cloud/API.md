@@ -111,6 +111,7 @@ Watch notifications additionally require community delivery to be enabled.
 | Operation | Request |
 | --- | --- |
 | Filter Feed | `GET /v1/feed?filter=all\|friends\|mine\|saved\|hidden` with the existing `cursor`, `limit`, and `q` |
+| Record visible posts | `PUT /v1/feed/views` with `{ids:number[]}` (1–20 IDs). Returns `{items:[{id,viewCount}]}` for eligible posts. When `feedViews` is available, posts include `viewCount` and the current account’s `viewed` flag. |
 | Save / unsave | `PUT /v1/feed/:id/bookmark` with `{bookmarked:boolean}` |
 | Hide / restore | `PUT /v1/feed/:id/hide` with `{hidden:boolean}` |
 | Watch / unsubscribe | `PUT /v1/feed/:id/watch` with `{watching:boolean}` |

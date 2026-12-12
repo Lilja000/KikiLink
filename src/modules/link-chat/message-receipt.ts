@@ -2,12 +2,18 @@ import type { LinkMessage } from "../../core/types";
 
 export type MessageReceiptState = "sent" | "read";
 
-// The transport keeps recipient delivery separate from server acceptance.
-// Only recipient delivery shows one check; a read receipt shows two.
+// Both server acceptance and recipient delivery show one check. Only a
+// recipient read receipt can promote it to two.
 export function directReceiptState(delivery: LinkMessage["delivery"]): MessageReceiptState | undefined {
   if (delivery === "read") return "read";
-  if (delivery === "delivered") return "sent";
+  if (delivery === "sent" || delivery === "delivered") return "sent";
   return undefined;
+}
+
+export function outgoingReceipt(message: LinkMessage): [MessageReceiptState | undefined, string, string] {
+  const native = !message.delivery && !message.cloudId && !message.clientMessageId && message.id.startsWith("beep_");
+  const label = message.delivery === "delivered" ? "Delivered to recipient" : "Sent to Cloud";
+  return [native ? "sent" : directReceiptState(message.delivery), "Read by recipient", native ? "Sent via BC" : label];
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -49,6 +55,8 @@ export function updateMessageReceipt(
   readLabel = "Read",
   sentLabel = "Sent to Cloud",
 ): void {
+  const label = state === "read" ? readLabel : sentLabel;
+  if (indicator.dataset.state === (state ?? "pending") && (!state || indicator.title === label)) return;
   indicator.dataset.state = state ?? "pending";
   if (!state) {
     indicator.setAttribute("aria-hidden", "true");
@@ -57,7 +65,6 @@ export function updateMessageReceipt(
     indicator.removeAttribute("title");
     return;
   }
-  const label = state === "read" ? readLabel : sentLabel;
   indicator.removeAttribute("aria-hidden");
   indicator.setAttribute("role", "img");
   indicator.setAttribute("aria-label", label);

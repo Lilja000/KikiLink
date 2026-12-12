@@ -44,6 +44,7 @@ packet. Connected clients receive bounded events to refresh relevant content.
 
 | Data | Retention |
 | --- | --- |
+| Feed views | Cloud stores a post ID and member number once per viewer until post deletion. Readers see the total and their own view status. Author views are excluded. |
 | Published profile/feed content | Until owner deletion or moderation, subject to quotas |
 | Group messages | At most 30 days and 5,000 retained messages per group |
 | Outstanding invitations | 7 days |

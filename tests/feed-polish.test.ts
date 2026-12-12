@@ -26,6 +26,59 @@ function setup(handler: (method: string, path: string, body: any) => Promise<unk
 }
 
 describe("Feed interaction polish", () => {
+  it("batches visible views, skips scrolling and keeps the counter through stale syncs", async () => {
+    vi.useFakeTimers();
+    let notify!: IntersectionObserverCallback;
+    const observe = vi.fn();
+    vi.stubGlobal("IntersectionObserver", class {
+      observe = vi.fn();
+      constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
+        if (options.threshold === 0.25) {
+          notify = callback;
+          this.observe = observe;
+        }
+      }
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    });
+    try {
+      const items = [1, 2, 3, 4, 5].map(id => ({
+        ...post(), id, author: id === 4 ? 101 : 202, viewCount: 6, viewed: id === 5,
+      }));
+      const { view, request } = setup(async (method, path) => {
+        if (method === "PUT" && path === "/v1/feed/views") return { items: [{ id: 1, viewCount: 7 }, { id: 2, viewCount: 7 }] };
+        return { items: structuredClone(items), nextCursor: null };
+      }, true);
+      await view.render();
+      expect(view.element.querySelectorAll(".kl-feed-views")).toHaveLength(5);
+      const observer = observe.mock.instances[0] as unknown as IntersectionObserver;
+      const cards = observe.mock.calls.map(([card]) => card as HTMLElement);
+      expect(cards.map(card => card.dataset.postId).sort()).toEqual(["1", "2", "3"]);
+      for (const card of cards) vi.spyOn(card, "getClientRects").mockReturnValue([new DOMRect()] as unknown as DOMRectList);
+      const visible = (target: HTMLElement, ratio: number) => ({
+        target, isIntersecting: ratio > 0, intersectionRatio: ratio,
+        boundingClientRect: new DOMRect(), intersectionRect: new DOMRect(), rootBounds: null, time: performance.now(),
+      });
+      notify(cards.map(card => visible(card, 0.6)), observer);
+      await vi.advanceTimersByTimeAsync(500);
+      notify([visible(cards.find(card => card.dataset.postId === "3")!, 0)], observer);
+      expect(request.mock.calls.some(([method]) => method === "PUT")).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      const writes = request.mock.calls.filter(([method]) => method === "PUT");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.[1]).toBe("/v1/feed/views");
+      expect(writes[0]?.[2].ids.sort()).toEqual([1, 2]);
+      const count = view.element.querySelector('[data-post-id="1"] .kl-feed-views')!;
+      expect(count.textContent).toBe("7");
+      await view.sync();
+      expect(count.isConnected).toBe(true);
+      expect(count.textContent).toBe("7");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps an in-flight confirmation until the action settles and allows a retry after failure", async () => {
     const { ui } = setup(async () => ({}));
     const card = document.createElement("article");
