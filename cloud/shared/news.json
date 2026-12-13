@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.15",
+    "date": "2026-12-13",
+    "title": "Custom activities and chat checkmarks",
+    "summary": "Fixed a BC R134 sync issue that could undo a clothing change a moment after a custom activity.",
+    "highlights": [
+      "Give, Take, Swap, Wear and Remove now keep the intended outfit after the room syncs.",
+      "Delayed actions stop if the other player moves out of reach or BC blocks the interaction.",
+      "The compact sent and read checkmarks are back in chat."
+    ]
+  },
+  {
     "version": "2.0.14",
     "date": "2026-12-13",
     "title": "Chat fixes and Feed views",
