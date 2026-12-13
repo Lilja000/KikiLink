@@ -1,4 +1,4 @@
-import { withBCNetworkReason } from "../../bc/traffic-audit";
+import { sendBCPacket } from "../../bc/traffic-audit";
 import type {
   BCAdapter,
   BCCustomActivityIntegration,
@@ -467,6 +467,9 @@ export class LinkActivitiesService implements BCCustomActivityIntegration {
     ) {
       return false;
     }
+    if (actor !== currentPlayer() || typeof CurrentScreen === "undefined" || CurrentScreen !== "ChatRoom") {
+      return true;
+    }
     const text = expandCustomActivityTemplate(definition.template, {
       sourceName: characterName(actor),
       targetName: characterName(acted),
@@ -476,7 +479,7 @@ export class LinkActivitiesService implements BCCustomActivityIntegration {
     if (!text) return true;
     this.#sequence.cancel();
 
-    if (typeof ChatRoomPublishCustomAction === "function") {
+    if (typeof ServerSend === "function") {
       const fallbackActivity = canonicalVanillaActivityImage(definition.image);
       const fallbackCount = nativeArousalFallbackCount(definition.arousal);
       const meta: ActivityMeta = {
@@ -509,18 +512,24 @@ export class LinkActivitiesService implements BCCustomActivityIntegration {
         { Tag: `MISSING TEXT IN \"Interface.csv\": ${ACTION_CONTENT}`, Text: text },
         { Tag: META_TAG, Text: JSON.stringify(meta) },
       );
-      withBCNetworkReason("custom-activity", () => ChatRoomPublishCustomAction(ACTION_CONTENT, false, dictionary));
+      // ChatRoomPublishCustomAction also publishes the focused item before our
+      // step runs. In R134 an empty focus can trigger a stale outfit correction.
+      // Send just the visible action. The sequence publishes the validated changes.
+      sendBCPacket("custom-activity", "ChatRoomChat", {
+        Content: ACTION_CONTENT,
+        Type: "Action",
+        Dictionary: dictionary,
+      });
     } else {
       this.adapter.sendRoomEmote(text);
     }
     // Only a local native activity invocation can start a sequence. Incoming chat dictionaries
     // never carry executable effects or change another client's character state.
     try {
-      if (definition.effects && actor === currentPlayer() &&
+      if (definition.effects &&
           (acted !== actor || definition.targetMode !== "other") &&
-          (acted === actor || definition.targetMode !== "self") &&
-          typeof InventoryGroupIsBlocked === "function" && !InventoryGroupIsBlocked(acted, targetGroup.Name, true)) {
-        this.#sequence.start(actor, acted, definition.effects);
+          (acted === actor || definition.targetMode !== "self")) {
+        this.#sequence.start(actor, acted, definition.effects, targetGroup.Name);
       }
     } catch { this.#sequence.cancel(); }
     return true;

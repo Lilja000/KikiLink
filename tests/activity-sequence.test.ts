@@ -281,6 +281,22 @@ describe("native capabilities and wardrobe restrictions", () => {
     appearanceItem(actor, "Hat")!.Property!.LockedBy = "Lock";
     vi.advanceTimersByTime(500); expect(remove).not.toHaveBeenCalled();
   });
+  it("cancels a delayed clothing change when the original activity goes out of range after closing the dialog", () => {
+    vi.stubGlobal("CurrentScreen", "ChatRoom");
+    const blocked = vi.fn(() => false);
+    vi.stubGlobal("InventoryGroupIsBlocked", blocked);
+    const step = effects([{ delayMs: 250, removeClothing: ["Hat"] }], { subject: "target" });
+    expect(sequence.start(actor, target, step, "ItemArms")).toBe(true);
+    expect(sequence.running).toBe(true);
+    target.FocusGroup = null;
+    blocked.mockReturnValue(true);
+    vi.advanceTimersByTime(500);
+    expect(blocked).toHaveBeenLastCalledWith(target, "ItemArms", true);
+    expect(sequence.running).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(ServerPlayerAppearanceSync).not.toHaveBeenCalled();
+  });
   it("requires native permission and actor identity for target changes", () => {
     target.AllowItem = false;
     expect(sequence.start(actor, target, effects([{ expressions: [{ group: "Eyes", value: "Shy" }] }], { subject: "target" }))).toBe(false);
@@ -324,7 +340,10 @@ describe("existing activity integration", () => {
     });
     vi.stubGlobal("ActivityFemale3DCG", [{ Name: "Caress", MaxProgress: 10, Prerequisite: [], Target: ["ItemArms"] }]);
     vi.stubGlobal("ActivityFemale3DCGOrdering", ["Caress"]);
-    const action = vi.fn(); vi.stubGlobal("ChatRoomPublishCustomAction", action); vi.stubGlobal("InventoryGroupIsBlocked", () => false);
+    const action = vi.fn();
+    vi.stubGlobal("ServerSend", action);
+    vi.stubGlobal("CurrentScreen", "ChatRoom");
+    vi.stubGlobal("InventoryGroupIsBlocked", () => false);
     const service = new LinkActivitiesService({ getOwnMemberNumber: () => 101, registerCustomActivityIntegration: () => () => undefined } as unknown as BCAdapter, settings);
     try {
       service.start();

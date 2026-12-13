@@ -20,6 +20,7 @@ interface Run {
   actor: BCCharacter;
   target: BCCharacter;
   counterpart: BCCharacter;
+  activityGroup: string | undefined;
   room: string;
   socket: BCServerSocket | undefined;
   effects: CustomActivityEffects;
@@ -41,7 +42,7 @@ export class ActivitySequence {
   get running(): boolean { return !!this.#active; }
   get skipped(): number { return this.#skipped; }
 
-  start(actor: BCCharacter, counterpart: BCCharacter, input: unknown): boolean {
+  start(actor: BCCharacter, counterpart: BCCharacter, input: unknown, activityGroup?: string): boolean {
     if (this.#writing) return false;
     this.cancel();
     this.#skipped = 0;
@@ -52,7 +53,7 @@ export class ActivitySequence {
         typeof ServerPlayerAppearanceSync !== "function") return false;
     const now = performance.now();
     const lifetime = effects.steps.reduce((sum, step) => sum + step.delayMs + step.durationMs, 0) + 2000;
-    const run: Run = { actor, target, counterpart, room: roomKey(), socket: socket(), effects,
+    const run: Run = { actor, target, counterpart, activityGroup, room: roomKey(), socket: socket(), effects,
       leases: new Map(), step: 0, phase: "delay", due: now + effects.steps[0]!.delayMs,
       expires: now + lifetime, expiresWall: Date.now() + lifetime };
     // Snapshot every affected field before the first delay, not when a later step first uses it.
@@ -298,7 +299,12 @@ export class ActivitySequence {
     connection.on("disconnect", disconnected);
   }
   #context(run: Run): boolean {
-    return this.#inRoom(run.actor, run.counterpart) && roomKey() === run.room && socket() === run.socket && canAffectCharacter(run.actor, run.target);
+    if (!this.#inRoom(run.actor, run.counterpart) || roomKey() !== run.room || socket() !== run.socket ||
+        !canAffectCharacter(run.actor, run.target)) return false;
+    // The dialog closes before delayed steps. Check BC's current range and restrictions
+    // against the original activity group, even when the clothing slot is different.
+    return run.activityGroup === undefined || (typeof CurrentScreen !== "undefined" && CurrentScreen === "ChatRoom" &&
+      typeof InventoryGroupIsBlocked === "function" && !InventoryGroupIsBlocked(run.counterpart, run.activityGroup, true));
   }
   #inRoom(actor: BCCharacter, target: BCCharacter): boolean {
     return actor === currentPlayer() && socket()?.connected !== false && roomKey() !== "" &&

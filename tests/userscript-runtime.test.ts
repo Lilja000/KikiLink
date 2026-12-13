@@ -335,7 +335,8 @@ describe("published userscript runtime", () => {
     setGlobal("ServerIsLoggedIn", () => true);
     setGlobal("ServerPlayerExtensionSettingsSync", vi.fn());
     setGlobal("ServerSendBeepMessage", vi.fn());
-    setGlobal("ServerSend", vi.fn());
+    const send = vi.fn();
+    setGlobal("ServerSend", send);
     setGlobal("ServerSocket", null);
     setGlobal("ServerAccountBeep", vi.fn());
     setGlobal("ServerAccountQueryResult", vi.fn());
@@ -617,11 +618,15 @@ describe("published userscript runtime", () => {
       expect(customLabel.textContent).toBe("Runtime elbow touch");
       expect(customImage.getAttribute("src")).toBe(`./${iconDirectory}/Caress.png`);
     });
+    send.mockClear();
     customButton.click();
     expect(nativeActivityRun).not.toHaveBeenCalled();
-    const publish = getGlobal<ReturnType<typeof vi.fn>>("ChatRoomPublishCustomAction");
-    expect(publish).toHaveBeenCalledOnce();
-    const publishedDictionary = publish.mock.calls[0]?.[2] as Array<Record<string, unknown>>;
+    expect(getGlobal("ChatRoomPublishCustomAction")).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith("ChatRoomChat", expect.objectContaining({
+      Content: "KikiLinkCustomActivity", Type: "Action",
+    }));
+    const publishedDictionary = send.mock.calls[0]?.[1].Dictionary as Array<Record<string, unknown>>;
     expect(publishedDictionary).toContainEqual({
       ActivityName: "Caress",
       KikiLinkArousalFallback: true,

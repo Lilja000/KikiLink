@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BCAdapter } from "../src/bc/adapter";
 import { sanitizeClothingTemplate, type ClothingTemplate } from "../src/core/appearance-template";
 import { activityCapabilities } from "../src/modules/link-activities/activity-capabilities";
 import { transferActivityClothing, wearActivityClothing } from "../src/modules/link-activities/activity-clothing";
 import { blankActivityStep, sanitizeActivityEffects } from "../src/modules/link-activities/activity-effects-definition";
 import { ActivitySequence } from "../src/modules/link-activities/activity-sequence";
+import { LinkActivitiesService } from "../src/modules/link-activities/link-activities-service";
 import { MemoryKeyValueStorage, SettingsStore } from "../src/core/settings";
 import type { CustomActivityTransferDirection } from "../src/core/types";
 
@@ -54,24 +56,59 @@ describe("live item transfer", () => {
       transferClothing: { direction, slots } }] })).toBe(true);
     return sequence;
   }
-  it("publishes the recipient's hat to BC's item sync and persists the giver separately", () => {
-    actor.Appearance = [ServerBundledItemToAppearanceItem("Female3DCG", template())!];
-    const expected = actor.Appearance.map(bundle);
+  it.each(["self-to-target", "target-to-self", "swap"] as const)("publishes only the changed clothing slot when running %s from an empty ItemHead focus", direction => {
+    vi.useFakeTimers();
+    vi.stubGlobal("CurrentScreen", "ChatRoom");
+    vi.stubGlobal("ChatRoomData", { Name: "Room" });
+    vi.stubGlobal("ChatRoomCharacter", [actor, target]);
+    vi.stubGlobal("ServerSocket", { connected: true });
+    vi.stubGlobal("ServerSend", vi.fn());
+    vi.stubGlobal("InventoryGroupIsBlocked", () => false);
+    target.FocusGroup = { Name: "ItemHead", Category: "Item", Description: "Head" };
+    if (direction !== "target-to-self") actor.Appearance = [ServerBundledItemToAppearanceItem("Female3DCG", template())!];
+    if (direction !== "self-to-target") target.Appearance = [{ Asset: assets[1]! }];
+    const expectedActor = target.Appearance!.map(bundle);
+    const expectedTarget = actor.Appearance!.map(bundle);
     let roomAppearance: ClothingTemplate[] = [];
     vi.stubGlobal("CharacterRefresh", vi.fn());
-    vi.stubGlobal("ChatRoomCharacterItemUpdate", vi.fn((C: BCCharacter) => { roomAppearance = C.Appearance!.map(bundle); }));
+    vi.stubGlobal("ChatRoomCharacterItemUpdate", vi.fn((C: BCCharacter, group: string) => {
+      if (group === "ItemHead") {
+        // R134 can reply to an empty focus update with the recipient's pre-transfer appearance.
+        const stale = C.Appearance!.slice();
+        setTimeout(() => { C.Appearance = stale; }, 1000);
+      } else {
+        roomAppearance = C.Appearance!.map(bundle);
+      }
+    }));
+    vi.stubGlobal("ChatRoomPublishCustomAction", (content: string, _leave: boolean, dictionary: unknown[]) => {
+      ServerSend("ChatRoomChat", { Content: content, Type: "Action", Dictionary: dictionary });
+      ChatRoomCharacterItemUpdate(target, target.FocusGroup!.Name);
+    });
     vi.stubGlobal("ChatRoomCharacterUpdate", vi.fn());
-    vi.stubGlobal("ServerPlayerAppearanceSync", vi.fn());
-    const sequence = startTransfer();
-    expect(ChatRoomCharacterItemUpdate).toHaveBeenCalledWith(target, "EchoHat2");
-    expect(ChatRoomCharacterUpdate).toHaveBeenCalledTimes(1);
-    expect(ChatRoomCharacterUpdate).toHaveBeenCalledWith(actor);
-    expect(ServerPlayerAppearanceSync).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(1500);
-    expect(roomAppearance).toEqual(expected);
-    expect(target.Appearance!.map(bundle)).toEqual(expected);
-    expect(actor.Appearance).toEqual([]);
-    sequence.cancel();
+    const settings = new SettingsStore(new MemoryKeyValueStorage());
+    settings.update(draft => {
+      draft.linkActivities.enabled = true;
+      draft.linkActivities.customActivities = [{
+        id: "move", name: "Move hat", targetGroup: "ItemHead", targetMode: "other",
+        image: "Caress", template: "{me} tests {target}.", arousal: 0,
+        effects: { subject: "target", restore: true, steps: [{ ...blankActivityStep(), durationMs: 100,
+          transferClothing: { direction, slots: ["EchoHat2"] } }] },
+      }];
+    });
+    const service = new LinkActivitiesService({ getOwnMemberNumber: () => 101 } as unknown as BCAdapter, settings);
+    try {
+      service.syncFromSettings();
+      const item = service.extendAllowedActivities(target, "ItemHead", [])[0]!;
+      expect(service.run(actor, target, target.FocusGroup, item)).toBe(true);
+      vi.advanceTimersByTime(1500);
+      expect(target.Appearance!.map(bundle)).toEqual(expectedTarget);
+      expect(actor.Appearance!.map(bundle)).toEqual(expectedActor);
+      expect(roomAppearance).toEqual(expectedTarget);
+      expect(ServerSend).toHaveBeenCalledExactlyOnceWith("ChatRoomChat", expect.objectContaining({ Type: "Action" }));
+      expect(ChatRoomCharacterItemUpdate).toHaveBeenCalledExactlyOnceWith(target, "EchoHat2");
+      expect(ChatRoomCharacterUpdate).toHaveBeenCalledExactlyOnceWith(actor);
+      expect(ServerPlayerAppearanceSync).toHaveBeenCalledOnce();
+    } finally { service.stop(); }
   });
   it.each(["self-to-target", "target-to-self", "swap"] as const)("prepares complete %s state, updates each room character once, and separately persists self", direction => {
     actor.Appearance = [ServerBundledItemToAppearanceItem("Female3DCG", template())!, { Asset: assets[3]!, Color: "#aabbcc" }];
