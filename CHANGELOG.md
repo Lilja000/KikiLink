@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.15
+
+- Fixed a BC R134 sync issue that could undo Give, Take, Swap, Wear or Remove a moment after a custom activity.
+- Delayed actions now stop if the other player moves out of reach or BC blocks the interaction.
+- Restored the compact sent and read checkmarks in chat.
+
 ## 2.0.14
 
 - Links open in a new tab, sent and read checks are back, and you can paste images straight into chat.

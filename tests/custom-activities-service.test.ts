@@ -20,7 +20,6 @@ afterEach(() => {
     "AssetGroup",
     "Player",
     "ChatRoomCharacter",
-    "ChatRoomPublishCustomAction",
     "ActivityEffectFlat",
     "CharacterNickname",
     "DrawCharacter",
@@ -540,7 +539,7 @@ describe("native Custom Activities", () => {
     globalThis.DialogMenuMapping = { activities: { Reload: vi.fn() } };
     globalThis.CurrentScreen = "ChatRoom";
     globalThis.DialogLeave = vi.fn();
-    globalThis.ChatRoomPublishCustomAction = vi.fn();
+    vi.stubGlobal("ServerSend", vi.fn());
     const service = new LinkActivitiesService(
       {
         registerCustomActivityIntegration: () => () => undefined,
@@ -576,13 +575,13 @@ describe("native Custom Activities", () => {
     expect(button.querySelector("[data-kikilink-activity-mark]")).not.toBeNull();
 
     button.click();
-    expect(globalThis.ChatRoomPublishCustomAction).toHaveBeenCalledWith(
-      "KikiLinkCustomActivity",
-      false,
-      expect.arrayContaining([
+    expect(ServerSend).toHaveBeenCalledWith("ChatRoomChat", {
+      Content: "KikiLinkCustomActivity",
+      Type: "Action",
+      Dictionary: expect.arrayContaining([
         expect.objectContaining({ Text: "Kiki touches Reina's elbow." }),
       ]),
-    );
+    });
     expect(nativeClick).not.toHaveBeenCalled();
     expect(globalThis.DialogLeave).toHaveBeenCalledOnce();
 
@@ -597,7 +596,8 @@ describe("native Custom Activities", () => {
     ];
     globalThis.ActivityFemale3DCGOrdering = ["Caress"];
     const publish = vi.fn();
-    globalThis.ChatRoomPublishCustomAction = publish;
+    vi.stubGlobal("ServerSend", publish);
+    vi.stubGlobal("CurrentScreen", "ChatRoom");
     globalThis.CharacterNickname = (character) => character.Nickname ?? character.Name;
     const settings = new SettingsStore(new MemoryKeyValueStorage());
     settings.update((draft) => {
@@ -625,6 +625,7 @@ describe("native Custom Activities", () => {
     );
     if (!custom) throw new Error("Missing registered custom activity");
     const actor = { MemberNumber: 999, Name: "AccountKiki", Nickname: "Kiki" };
+    vi.stubGlobal("Player", actor);
     const target = {
       MemberNumber: 123,
       Name: "AccountReina",
@@ -640,13 +641,10 @@ describe("native Custom Activities", () => {
     ).toBe(true);
 
     expect(publish).toHaveBeenCalledOnce();
-    const [content, leaveDialog, dictionary] = publish.mock.calls[0] as [
-      string,
-      boolean,
-      Array<Record<string, unknown>>,
-    ];
-    expect(content).toBe("KikiLinkCustomActivity");
-    expect(leaveDialog).toBe(false);
+    const [event, message] = publish.mock.calls[0]!;
+    expect(event).toBe("ChatRoomChat");
+    expect(message).toMatchObject({ Content: "KikiLinkCustomActivity", Type: "Action" });
+    const dictionary = message.Dictionary as Array<Record<string, unknown>>;
     const visible = dictionary.find((entry) =>
       String(entry.Tag).startsWith('MISSING TEXT IN "Interface.csv"'),
     );

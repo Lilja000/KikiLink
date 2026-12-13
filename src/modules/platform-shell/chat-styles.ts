@@ -309,10 +309,7 @@ export const CHAT_PAGE_STYLES = `
 .kl-chat-page .kl-message-stamp > .kl-message-time { transform: none; }
 .kl-chat-page .kl-message-stamp .kl-message-receipt { width: 18px; min-width: 18px; }
 .kl-chat-page .kl-message-stamp .kl-message-receipt svg { width: 18px; }
-.kl-panel[data-platform-preview="true"] .kl-message-stamp .kl-message-receipt { color: var(--kl-muted); pointer-events: auto; }
-.kl-panel[data-platform-preview="true"] .kl-message-receipt svg { height: 11px; vertical-align: middle; }
-.kl-panel[data-platform-preview="true"] .kl-message-receipt path { stroke-width: 1.5; stroke-linejoin: round; }
-.kl-panel[data-platform-preview="true"] .kl-message-receipt[data-state="read"] { color: light-dark(#006ab0, #69c5ff); }
+.kl-chat-page .kl-message-stamp .kl-message-receipt[data-state="read"] { color: color-mix(in srgb, var(--kl-accent), white 12%); }
 .kl-chat-page .kl-message-row:is([data-group="middle"], [data-group="end"]) .kl-chat-message-heading:not(:has(.kl-message-room, .kl-message-retry-actions)) {
   min-height: 0;
   height: 0;
