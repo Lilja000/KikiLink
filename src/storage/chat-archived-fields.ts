@@ -4,7 +4,7 @@ export const CHAT_ARCHIVED_FIELDS_TOTAL=INERT_ARCHIVED_FIELDS_TOTAL;
 export interface ChatArchiveSource {readonly metadata:string;readonly files:readonly Readonly<{name:string;blob:Blob}>[]}
 export interface PreparedChatArchiveFields {messages:Map<string,string>;conversations:Map<number,string>}
 type Kind='message'|'conversation';
-const known={message:new Set(['id','peerNumber','peerName','content','sentAt','direction','includeRoom','roomName','read','archivedAttachments','clientMessageId','cloudMediaIds','cloudAudioIds','cloudMentions','cloudId','cloudSequence','cloudGeneration','delivery','deliveryError','archivedFields']),conversation:new Set(['peerNumber','peerName','localAlias','hiddenAt','lastMessage','lastMessageAt','lastDirection','unread','pinned','draft','muteUntil','archivedFields'])};
+const known={message:new Set(['id','peerNumber','peerName','content','sentAt','direction','includeRoom','roomName','read','archivedAttachments','clientMessageId','cloudMediaIds','cloudAudioIds','cloudMentions','cloudId','cloudSequence','cloudGeneration','localPin','delivery','deliveryError','archivedFields']),conversation:new Set(['peerNumber','peerName','localAlias','hiddenAt','lastMessage','lastMessageAt','lastDirection','unread','pinned','draft','muteUntil','archivedFields'])};
 
 const policy=(kind:Kind)=>({format:'kikilink-inert-chat-fields',kind,knownFields:known[kind]});
 export const readArchivedChatFields=(raw:string,kind:Kind,check:()=>void=()=>{})=>readInertArchivedFields(raw,policy(kind),check);

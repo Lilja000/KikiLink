@@ -12,7 +12,7 @@ import { ThreadHistoryTimelinePanel } from "../src/modules/link-chat/thread-hist
 
 const disposers: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); });
-async function setup(pins = false, platformPreview = false, presentation?: GroupMessagePresentation) {
+async function setup(pins = false, platformPreview = false, presentation?: GroupMessagePresentation, groupMessageMedia = false) {
   const group: CloudGroup = { id: "g", title: "Friends", owner: 101, conversationId: "c", revision: 1, membershipVersion: 1, keyVersion: 1, createdAt: 1, legacyId: null, members: [{ memberNumber: 101, role: "owner", status: "active" }] };
   const messages = [202, platformPreview && !presentation ? 202 : 101].map((sender, i): CloudMessage => ({ id: `m${i}`, conversationId: "c", sequence: i + 1, sender, text: i ? "My reply" : "Hello there", clientId: `id${i}`, schemaVersion: 1, encryption: "server-aes-256-gcm", membershipVersion: 1, keyVersion: 1, createdAt: 1, deletedAt: null }));
   const request = vi.fn(async (method: string, _path?: string): Promise<unknown> => method === "GET" ? { items: messages, nextCursor: null } : {});
@@ -20,7 +20,7 @@ async function setup(pins = false, platformPreview = false, presentation?: Group
   const errors: unknown[] = [], report = vi.fn();
   const ui = new SocialUI({ client, run: async action => { try { await action(); } catch (error) { errors.push(error); } }, image: () => document.createElement("div"), openProfile: vi.fn(), isBlocked: () => false });
   const draft = { text: "Draft", clientId: "draft-id" };
-  const thread = new CloudGroupThread(ui, group, draft, { enterToSend: () => true, membershipChanged: vi.fn(), report, groupPins: pins, readUntil: vi.fn(), platformPreview, ...(presentation?{presentation,persistLocalChanges:()=>true}:{}) });
+  const thread = new CloudGroupThread(ui, group, draft, { enterToSend: () => true, membershipChanged: vi.fn(), report, groupPins: pins, groupMessageMedia, readUntil: vi.fn(), platformPreview, ...(presentation?{presentation,persistLocalChanges:()=>true}:{}) });
   document.body.append(thread.element); await thread.loadOlder();
   disposers.push(() => { thread.stop(); ui.destroy(); });
   const bubbles = [...thread.element.querySelectorAll<HTMLElement>(".kl-group-message-bubble")];
@@ -314,6 +314,22 @@ it("keeps history tools behind one disclosure, with Escape focus and existing ac
   tools.open = true; thread.pause(); expect(tools.open).toBe(false);
   save!.click(); copies!.click(); combined!.click();
   expect(restore).toHaveBeenCalledTimes(2); expect(archive.mock.calls[0]![2]()).toBe(false);
+});
+
+it("keeps a confirmed group pin when an older refresh arrives afterwards", async () => {
+  const { thread, group, messages, request, menu } = await setup(true, true);
+  const old = { ...group, pinRevision: 0, pinnedMessage: null };
+  request.mockImplementation(async (method, path) => {
+    if (method === "PUT") return { pinRevision: 1, pinnedMessage: messages[0] };
+    if (path === "/v1/groups/g") return old;
+    return { items: [], nextCursor: null };
+  });
+  button(thread.element, "Message options").click();
+  button(menu, "Pin message").click();
+  await vi.waitFor(() => expect(group.pinRevision).toBe(1));
+  await thread.updates();
+  expect(group.pinnedMessage?.id).toBe(messages[0]!.id);
+  expect(thread.element.querySelector<HTMLElement>(".kl-group-pin-row")!.hidden).toBe(false);
 });
 
 it("shares a pin, loads its original with context, retains the reply draft, and handles deletion", async () => {
@@ -677,4 +693,31 @@ it("retains a failed submission and releases pending ownership when its draft ob
   const posts = request.mock.calls.filter(([method]) => method === "POST");
   expect(posts).toHaveLength(2);
   for (const call of posts) expect(call).toEqual(["POST", "/v1/conversations/c/messages", expect.objectContaining({ text: "Draft", clientId: "draft-id" })]);
+});
+
+it("pastes a group image into the draft and waits for Send before posting it", async () => {
+  const { ui, request, thread, messages } = await setup(false, true, undefined, true);
+  const id = crypto.randomUUID();
+  const upload = vi.fn(async () => ({ id }));
+  Object.assign(ui.options.client, { upload });
+  request.mockImplementation(async (method, path) => {
+    if (path === "/v1/me") return { memberNumber: 101 };
+    if (method === "POST") return { ...messages[0], id: "m2", sequence: 3, text: "Draft", mediaIds: [id] };
+    return { items: [], nextCursor: null };
+  });
+  const input = thread.element.querySelector<HTMLTextAreaElement>(".kl-group-input")!;
+  const paste = (files: File[]) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files } });
+    input.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(paste([])).toBe(false);
+  expect(paste([new File(["image"], "pasted.png", { type: "image/png" })])).toBe(true);
+  await vi.waitFor(() => expect(thread.element.querySelector(".kl-group-attachment")).not.toBeNull());
+  expect(input.value).toBe("Draft");
+  expect(request.mock.calls.some(([method]) => method === "POST")).toBe(false);
+  await thread.send();
+  expect(request).toHaveBeenCalledWith("POST", "/v1/conversations/c/messages", expect.objectContaining({ text: "Draft", mediaIds: [id] }));
+  expect(upload).toHaveBeenCalledOnce();
 });

@@ -168,6 +168,8 @@ export class LinkPresenceService {
   #nativeFriendsVisible = false;
   #lastNativeRefreshAt: number | undefined;
   #lastRoomDiscoveryAt: number | undefined;
+  #roomRetry: ReturnType<typeof setTimeout> | undefined;
+  readonly #roomPeers = new Map<number, number>();
   #lastPublishedPresence = "";
   #statusTimer: ReturnType<typeof setInterval> | undefined;
   #requestTimer: ReturnType<typeof setTimeout> | undefined;
@@ -253,7 +255,7 @@ export class LinkPresenceService {
     this.#started = true;
     this.#lastEffectiveStatus = identityReadable ? this.#configuredOwnStatus() : "offline";
     this.#unsubscribers.push(
-      this.bus.on("bc:protocol", (event) => this.#receive(event.senderNumber, event.payload)),
+      this.bus.on("bc:protocol", (event) => this.#receive(event.senderNumber, event.payload, event.channel)),
       this.bus.on("bc:online-friends", ({ friends }) => {
         if (!this.#hasAuthenticatedIdentity()) return;
         const reachableNow = new Set<number>();
@@ -285,6 +287,10 @@ export class LinkPresenceService {
         this.#syncRoom(true);
       }),
       this.bus.on("bc:room-changed", () => this.#syncRoom(false)),
+      this.bus.on("bc:room-member-left", ({ memberNumber }) => {
+        this.#roomPeers.delete(memberNumber);
+        this.#lastResponseAt.delete(memberNumber);
+      }),
     );
 
     if (typeof window !== "undefined") {
@@ -320,6 +326,7 @@ export class LinkPresenceService {
     this.#started = false;
     this.#cancelKeepalive();
     this.#lastPublishedPresence = "";
+    this.#resetRoomDiscovery();
     this.#lastRoomName = "";
     this.#lastRoomDiscoveryAt = undefined;
     this.#lastNativeRefreshAt = undefined;
@@ -779,6 +786,11 @@ export class LinkPresenceService {
     return (this.#remoteTypingUntil.get(memberNumber) ?? 0) > now;
   }
 
+  hasRoomPeer(memberNumber: number, now = Date.now()): boolean {
+    const seen = this.#roomPeers.get(memberNumber);
+    return seen !== undefined && now - seen <= REMOTE_STATUS_TTL_MS && this.hasCompatiblePeer(memberNumber, now);
+  }
+
   hasCompatiblePeer(memberNumber: number, now = Date.now()): boolean {
     if (!this.#hasAuthenticatedIdentity()) return false;
     if (memberNumber === this.#authenticatedOwnMemberNumber) return true;
@@ -888,7 +900,7 @@ export class LinkPresenceService {
     }
   }
 
-  #receive(senderNumber: number, payload: string): void {
+  #receive(senderNumber: number, payload: string, channel: "room" | "beep"): void {
     if (
       !this.#hasAuthenticatedIdentity() ||
       !isPositiveMemberNumber(senderNumber) ||
@@ -912,6 +924,7 @@ export class LinkPresenceService {
     this.#trackRemoteSender(senderNumber, receivedAt);
     const wasCompatible = this.hasCompatiblePeer(senderNumber, receivedAt);
     this.#compatiblePeers.set(senderNumber, receivedAt);
+    if (channel === "room") this.#roomPeers.set(senderNumber, receivedAt);
     if (packet.t === "ty") {
       if (!this.settings.getSection("linkChat").typingIndicators) {
         if (!wasCompatible) this.#notify(senderNumber);
@@ -1364,6 +1377,7 @@ export class LinkPresenceService {
     let changed = false;
     changed = this.#remote.delete(memberNumber) || changed;
     changed = this.#remoteProfileDetails.delete(memberNumber) || changed;
+    this.#roomPeers.delete(memberNumber);
     changed = this.#compatiblePeers.delete(memberNumber) || changed;
     changed = this.#groupCompatiblePeers.delete(memberNumber) || changed;
     changed = this.#remoteVersions.delete(memberNumber) || changed;
@@ -1527,7 +1541,13 @@ export class LinkPresenceService {
     }, PRESENCE_KEEPALIVE_MS);
   }
 
-  #syncRoom(force: boolean): void {
+  #resetRoomDiscovery(): void {
+    this.#roomPeers.clear();
+    clearTimeout(this.#roomRetry);
+    this.#roomRetry = undefined;
+  }
+
+  #syncRoom(force: boolean, retry = false): void {
     if (!this.#hasAuthenticatedIdentity()) return;
     let roomName: string;
     try {
@@ -1535,6 +1555,7 @@ export class LinkPresenceService {
         (this.adapter.isInChatRoom() ? this.adapter.getCurrentRoomName() ?? "?" : "");
     } catch { return; }
     const roomChanged = roomName !== this.#lastRoomName;
+    if (roomChanged) this.#resetRoomDiscovery();
     this.#lastRoomName = roomName;
     if (!roomName) { this.#lastPublishedPresence = ""; this.#cancelKeepalive(); return; }
     const now = Date.now();
@@ -1542,9 +1563,18 @@ export class LinkPresenceService {
     this.#lastRoomDiscoveryAt = now;
     this.#lastPublishedPresence = "";
     const query: PresencePacket = { t: "pq", i: createId("room").slice(-18), b: 1 };
-    try { this.adapter.broadcastKikiLinkProtocol(JSON.stringify(query)); } catch { /* Native reconnect can race the room state. */ }
     if (this.settings.getSection("linkPresence").enabled) this.#publishOwnPresence();
     else this.#sendCapability();
+    // Advertise capabilities first so peers need not query us in return.
+    clearTimeout(this.#roomRetry);
+    let sent = false;
+    try { sent = this.adapter.broadcastKikiLinkProtocol(JSON.stringify(query)); } catch { /* Room sync can precede socket readiness. */ }
+    if (!sent) {
+      this.#lastRoomDiscoveryAt = undefined;
+      if (!retry) this.#roomRetry = setTimeout(() => {
+        if (this.#started && roomName === this.#lastRoomName) this.#syncRoom(true, true);
+      }, 1500);
+    }
     if (this.#keepaliveTimer === undefined) this.#scheduleKeepalive();
   }
 
@@ -1572,6 +1602,7 @@ export class LinkPresenceService {
     }
     for (const [memberNumber, lastSeenAt] of this.#compatiblePeers) {
       if (now - lastSeenAt <= REMOTE_STATUS_TTL_MS) continue;
+      this.#roomPeers.delete(memberNumber);
       this.#compatiblePeers.delete(memberNumber);
       this.#groupCompatiblePeers.delete(memberNumber);
       this.#remoteVersions.delete(memberNumber);
@@ -1712,6 +1743,7 @@ export class LinkPresenceService {
     this.#lastAcceptedPresenceUpdates.clear();
     this.#aggregateLivePacketWindowStartedAt = undefined;
     this.#aggregateLivePacketCount = 0;
+    this.#resetRoomDiscovery();
     this.#lastRoomName = "";
     this.#cancelKeepalive();
     this.#lastPublishedPresence = "";

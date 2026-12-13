@@ -55,12 +55,26 @@ describe("Feed text spoilers", () => {
     expect(render("\\||literal\\|| and ||secret||").textContent).toBe("||literal|| and Spoiler");
   });
 
-  it("never creates active content or nested controls inside the reveal button", () => {
+  it("activates only safe links outside the reveal button and removes them when hidden", () => {
     const root = render('||<img src=x onerror=alert(1)> https://example.com/a*b*c||');
     expect(root.querySelector("img,a,iframe,script")).toBeNull();
     root.querySelector("button")!.click();
-    expect(root.querySelector("img,a,iframe,script,button button,[onerror]")).toBeNull();
+    expect(root.querySelector("img,iframe,script,button button,button a,[onerror]")).toBeNull();
+    expect(root.querySelector("a")?.href).toBe("https://example.com/a*b*c");
     expect(root.textContent).toContain("https://example.com/a*b*c");
     expect(root.querySelector("em")).toBeNull();
+    root.querySelector("button")!.click();
+    expect(root.innerHTML).not.toContain("example.com");
+  });
+
+  it("makes formatted web links clickable without including punctuation or credentials", () => {
+    const root = render("**https://example.org/a** www.example.org/test, http://example.org. https://a:b@example.org javascript:alert(1)");
+    const links = [...root.querySelectorAll("a")];
+    expect(links.map(a => a.href)).toEqual(["https://example.org/a", "https://www.example.org/test", "http://example.org/"]);
+    expect(root.querySelector("strong a")?.textContent).toBe("https://example.org/a");
+    for (const link of links) {
+      expect(link.target).toBe("_blank");
+      expect(link.rel).toContain("noopener noreferrer");
+    }
   });
 });

@@ -1612,7 +1612,7 @@ describe("BCAdapter", () => {
       await adapter.start();
       adapter.stop();
 
-      expect(off).toHaveBeenCalledTimes(6);
+      expect(off).toHaveBeenCalledTimes(7);
       expect(removeListener).toHaveBeenCalledOnce();
       expect(removeListener).toHaveBeenCalledWith("AccountBeep", expect.any(Function));
       expect(warning).toHaveBeenCalledWith(
@@ -1721,7 +1721,7 @@ describe("BCAdapter", () => {
     globalThis.ServerSocket = replacementSocket as unknown as BCServerSocket;
     queuedOldBeep(oldPayload);
     vi.advanceTimersByTime(2_001);
-    expect(socket.off).toHaveBeenCalledTimes(6);
+    expect(socket.off).toHaveBeenCalledTimes(7);
     queuedOldBeep({ ...oldPayload });
     expect(incoming).toHaveBeenCalledOnce();
     for (const listener of replacementListeners.get("AccountBeep") ?? []) {
@@ -1736,7 +1736,7 @@ describe("BCAdapter", () => {
 
     const queuedReplacementBeep = [...replacementListeners.get("AccountBeep") ?? []][0]!;
     adapter.stop();
-    expect(replacementSocket.off).toHaveBeenCalledTimes(6);
+    expect(replacementSocket.off).toHaveBeenCalledTimes(7);
     try {
       await adapter.start();
       queuedReplacementBeep({ ...oldPayload });
@@ -1802,10 +1802,11 @@ describe("BCAdapter", () => {
         "AccountQueryResult",
         "ChatRoomMessage",
         "ChatRoomSync",
+        "ChatRoomSyncMemberLeave",
         "connect",
         "disconnect",
       ]);
-      expect(socket.off).toHaveBeenCalledTimes(6);
+      expect(socket.off).toHaveBeenCalledTimes(7);
       expect(removals.length).toBeGreaterThanOrEqual(5);
       for (const { remove } of removals) expect(remove).toHaveBeenCalledOnce();
       expect(unload).toHaveBeenCalledOnce();

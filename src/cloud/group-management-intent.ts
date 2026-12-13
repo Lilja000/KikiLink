@@ -83,11 +83,18 @@ export class GroupManagementActions {
   attachment(entry:GroupManagementDraft,id:string):void{if(!this.available(entry)||entry.intent.pending)return;entry.data={...entry.data,avatarId:id};entry.preparing=false;this.#render();}
   observe(source:GroupManagementSource):void{for(const entry of this.#entries.values())entry.intent.observe(source);this.#render();}
   clear():void{for(const entry of this.#entries.values())entry.discarded=true;this.#entries.clear();this.#render();}
-  async perform(entry:GroupManagementDraft,current:()=>boolean):Promise<boolean>{
+  async perform(entry:GroupManagementDraft,current:()=>boolean,confirmed?:(value:unknown)=>void):Promise<boolean>{
     if(!this.available(entry)||!current()||entry.preparing)return false;
     entry.dirty=true;this.#entries.set(entry.key,entry);
     const task=entry.intent.send(entry.data,()=>this.available(entry)&&current());this.#render();
-    try{const result=await task;if(!result)return false;this.#entries.delete(entry.key);entry.discarded=true;return true;}
+    try {
+      const result = await task;
+      if (!result) return false;
+      this.#entries.delete(entry.key);
+      entry.discarded = true;
+      confirmed?.(result.value);
+      return true;
+    }
     finally{this.#render();}
   }
   surface(slot:string,ui:SocialUI,current:()=>boolean,applied:(confirmed?:GroupManagementDraft)=>Promise<void>,filter:(entry:GroupManagementDraft)=>boolean=()=>true):HTMLElement{

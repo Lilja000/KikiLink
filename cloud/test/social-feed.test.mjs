@@ -28,6 +28,34 @@ test("Search and comment counts exclude blocked, removed and disabled authors", 
   await f.ok("DELETE", `/v1/feed/${p.id}`, undefined, 101, 204);
   assert.deepEqual((await f.ok("GET", "/v1/feed?q=sunset")).items, []);
 });
+test("Feed counts distinct visible readers without modifying post content", async t => {
+  const f = await fixture(t);
+  for (const actor of [101, 202, 303, 404]) await f.login(actor);
+  const post = f.feed.create(101, { text: "Public", mediaIds: [] });
+  const blocked = f.feed.create(404, { text: "Blocked", mediaIds: [] });
+  const path = "/v1/feed/views";
+  const record = (actor, ids) => f.ok("PUT", path, { ids }, actor);
+  assert.equal((await f.ok("GET", "/v1/me")).features.feedViews, true);
+  assert.equal(post.viewCount, 0);
+  assert.deepEqual(await record(101, [post.id]), { items: [] });
+  await f.ok("PUT", "/v1/blocks/202", {}, 404, 204);
+  const once = { items: [{ id: post.id, viewCount: 1 }] };
+  assert.deepEqual(await record(202, [post.id, blocked.id, post.id, 999]), once);
+  assert.deepEqual(await record(202, [post.id]), once);
+  const listed = (await f.ok("GET", "/v1/feed", undefined, 202)).items[0];
+  assert.equal(listed.viewed, true);
+  assert.equal(listed.viewCount, 1);
+  assert.deepEqual(await record(303, [post.id]), { items: [{ id: post.id, viewCount: 2 }] });
+  const own = await f.ok("GET", `/v1/feed/${post.id}`);
+  assert.equal(own.viewCount, 2);
+  assert.equal(own.viewed, false);
+  assert.equal(own.revision, post.revision);
+  assert.equal(own.updatedAt, post.updatedAt);
+  assert.equal((await f.request("PUT", path, { ids: Array(21).fill(post.id) }, 202)).statusCode, 400);
+  await f.ok("DELETE", `/v1/feed/${post.id}`, undefined, 101, 204);
+  assert.deepEqual(await record(202, [post.id]), { items: [] });
+  assert.equal(f.db.get("SELECT count(*) AS n FROM feed_views").n, 0);
+});
 test("Seven emoji reactions replace one another without losing old reaction compatibility", async t => {
   const f = await fixture(t); await f.login(101);
   const p = f.feed.create(101, { text: "hello", mediaIds: [] });

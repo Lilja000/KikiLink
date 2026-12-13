@@ -115,6 +115,8 @@ export interface CloudPost {
   mediaIds: string[];
   reactions: CloudReactions;
   commentCount?: number;
+  viewCount?: number;
+  viewed?: boolean;
   pinnedAt?: number | null;
   featuredAt?: number | null;
   featuredUntil?: number | null;

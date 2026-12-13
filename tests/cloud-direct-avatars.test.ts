@@ -6,6 +6,7 @@ import { CloudDirect } from "../src/cloud/direct";
 import type { CloudProfile } from "../src/cloud/types";
 import { MemoryKeyValueStorage, SettingsStore } from "../src/core/settings";
 import { markMemberAvatar } from "../src/modules/link-chat/avatar-presence";
+import { LinkPresenceService } from "../src/modules/link-presence/link-presence-service";
 import { ChatService } from "../src/modules/link-chat/chat-service";
 import { blossomImageForMember } from "../src/modules/link-chat/blossom-identity";
 import { LinkChatView } from "../src/modules/link-chat/view";
@@ -80,7 +81,7 @@ async function setup(options: {
     renderOverlay: (member: number) => renderOverlay?.({ MemberNumber: member, Name: `Person ${member}` }, 600, 20, 0.5) };
 }
 
-it("shows the same Cloud-confirmed flower on the avatar and room character without native presence", async () => {
+it("keeps profile badges separate from active room flowers", async () => {
   const h = await setup({ policy: "ask" });
   await vi.waitFor(() => expect(h.avatar().querySelector(".kl-addon-badge")).not.toBeNull());
   vi.stubGlobal("ChatRoomHideIconState", 0);
@@ -88,14 +89,14 @@ it("shows the same Cloud-confirmed flower on the avatar and room character witho
   vi.stubGlobal("DrawImageResize", draw);
   const requests = h.fetchImpl.mock.calls.length;
   h.renderOverlay(202);
-  expect(draw).toHaveBeenCalledOnce();
+  expect(draw).not.toHaveBeenCalled();
   expect(h.fetchImpl).toHaveBeenCalledTimes(requests);
   h.client.rememberProfile({ ...profile(303), isDefault: true });
   h.renderOverlay(303);
-  expect(draw).toHaveBeenCalledOnce();
+  expect(draw).not.toHaveBeenCalled();
   await h.client.request("PUT", "/v1/blocks/202", {});
   h.renderOverlay(202);
-  expect(draw).toHaveBeenCalledOnce();
+  expect(draw).not.toHaveBeenCalled();
 });
 
 it("selects one gold creator flower and restores pink when the chat avatar is reused", async () => {
@@ -126,6 +127,7 @@ it("selects one gold creator flower and restores pink when the chat avatar is re
 it.each([202, 72385])("only draws member %i's room flower while the addon host is visible", async (member) => {
   const h = await setup();
   h.client.rememberProfile(profile(member));
+  vi.spyOn(LinkPresenceService.prototype, "hasRoomPeer").mockImplementation(number => number === member);
   vi.stubGlobal("ChatRoomHideIconState", 0);
   const draw = vi.fn((..._args: unknown[]) => true);
   vi.stubGlobal("DrawImageResize", draw);

@@ -594,7 +594,7 @@ export class CloudGroupInbox {
         if (!message || message.sender === this.client.memberNumber || this.ui.options.isBlocked(message.sender)) continue;
         if (this.isMuted(group.id)) {
           this.options.mutedMessage?.(message.id);
-        } else if (this.#baseline && previous.has(group.id) && message.text && message.sequence > (previous.get(group.id) ?? 0) && !this.isArchived(group.id)) {
+        } else if (this.#baseline && previous.has(group.id) && message.text !== null && (message.text || groupAttachmentSummary(message)) && message.sequence > (previous.get(group.id) ?? 0) && !this.isArchived(group.id)) {
           this.options.incoming?.(group, message);
         }
       }

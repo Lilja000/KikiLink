@@ -36,7 +36,6 @@ function fixture(options: {
   inRoom?: boolean;
   ownMemberNumber?: number;
   mount?: boolean;
-  hasCloudAddonProfile?: (member: number) => boolean;
   canRender?: () => boolean;
 } = {}): BadgeFixture {
   const canvas = document.createElement("canvas");
@@ -88,10 +87,10 @@ function fixture(options: {
     registerCharacterOverlay: register,
   } as unknown as BCAdapter;
   const presence = {
-    hasCompatiblePeer: (memberNumber: number) => compatible.has(memberNumber),
+    hasRoomPeer: (memberNumber: number) => compatible.has(memberNumber),
   } as unknown as LinkPresenceService;
   const settings = new SettingsStore(new MemoryKeyValueStorage());
-  const badge = new RoomBlossomBadge(adapter, settings, presence, options.hasCloudAddonProfile, options.canRender);
+  const badge = new RoomBlossomBadge(adapter, settings, presence, options.canRender);
   if (options.mount !== false) badge.mount();
   activeBadges.add(badge);
   return { badge, canvas, context, register, unregister, settings, compatible,
@@ -268,37 +267,24 @@ describe("room Blossom character positioning", () => {
     expect(unregister).toHaveBeenCalledOnce();
   });
 
-  it("accepts cached Cloud addon proof without changing native capabilities or hidden-icon settings", () => {
-    const known = new Set<number>();
-    const hasCloudAddonProfile = vi.fn((member: number) => known.has(member));
-    const { render, settings, compatible } = fixture({ hasCloudAddonProfile });
+  it("requires live room proof and respects both icon visibility settings", () => {
+    const { render, settings, compatible } = fixture();
     const draw = vi.mocked(globalThis.DrawImageResize);
     const peer = { MemberNumber: 123, Name: "Cloud peer" };
     render(peer, 600, 20, 0.5);
     expect(draw).not.toHaveBeenCalled();
-    known.add(123);
+    compatible.add(123);
     render(peer, 600, 20, 0.5);
     expect(draw).toHaveBeenCalledOnce();
-    expect(compatible.has(123)).toBe(false);
-
-    known.delete(123); // Blocked, evicted or disconnected proof must disappear on the next frame.
-    render(peer, 600, 20, 0.5);
-    expect(draw).toHaveBeenCalledOnce();
-    known.add(123);
-    hasCloudAddonProfile.mockClear();
     globalThis.ChatRoomHideIconState = 1;
     render(peer, 600, 20, 0.5);
     globalThis.ChatRoomHideIconState = 0;
     settings.update(draft => { draft.ui.roomBadge.enabled = false; });
     render(peer, 600, 20, 0.5);
-    expect(draw).toHaveBeenCalledOnce();
-    expect(hasCloudAddonProfile).not.toHaveBeenCalled();
-
     settings.update(draft => { draft.ui.roomBadge.enabled = true; });
-    compatible.add(123);
+    compatible.delete(123);
     render(peer, 600, 20, 0.5);
-    expect(draw).toHaveBeenCalledTimes(2);
-    expect(hasCloudAddonProfile).not.toHaveBeenCalled();
+    expect(draw).toHaveBeenCalledOnce();
   });
 
   it("retains a cached vector fallback when BC's page-owned image helpers are unavailable", () => {

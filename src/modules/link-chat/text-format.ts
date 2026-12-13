@@ -1,4 +1,4 @@
-import { isDirectImageUrl } from "./media";
+import { isDirectImageUrl, normalizeMessageUrl } from "./media";
 
 export interface MessageTextRange {
   start: number;
@@ -41,11 +41,12 @@ export function appendFormattedText<Range extends MessageTextRange>(
         if (protectedEnd > i && protectedEnd !== range.end) {
           resolved = { ...range, end: protectedEnd };
           if ("url" in resolved && typeof resolved.url === "string") {
-            try {
-              const url = new URL(value.slice(i, protectedEnd)).href;
+            const candidate = value.slice(i, protectedEnd);
+            const url = normalizeMessageUrl(candidate);
+            if (url) {
               resolved.url = url;
-              if ("image" in resolved) resolved.image = isDirectImageUrl(url);
-            } catch { resolved = range; }
+              if ("image" in resolved) resolved.image = /^https:/iu.test(candidate) && isDirectImageUrl(url);
+            } else resolved = range;
           }
         }
         const node = renderProtectedRange ? renderProtectedRange(resolved) : doc.createTextNode(value.slice(i, resolved.end));

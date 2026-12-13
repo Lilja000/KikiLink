@@ -590,7 +590,7 @@ export const PLATFORM_SHELL_STYLES = `
   .kl-panel[data-platform-preview="true"] .kl-shell { --kl-compact-topbar-height: 68px; }
   .kl-panel[data-platform-preview="true"] .kl-shell > .kl-topbar { padding-block: 6px; }
 }
-@container kl-panel (width <= 900px) and (height <= 500px) {
+@container kl-panel (700px < width <= 900px) and (height <= 500px) {
   .kl-panel[data-platform-preview="true"] .kl-shell { grid-template-rows: 54px auto minmax(0, 1fr) 54px; }
   .kl-panel[data-platform-preview="true"] .kl-shell > .kl-topbar { padding-block: 4px; }
   .kl-panel[data-platform-preview="true"] .kl-platform-rail { padding: 4px 16px; }

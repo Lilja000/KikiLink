@@ -309,7 +309,10 @@ export const CHAT_PAGE_STYLES = `
 .kl-chat-page .kl-message-stamp > .kl-message-time { transform: none; }
 .kl-chat-page .kl-message-stamp .kl-message-receipt { width: 18px; min-width: 18px; }
 .kl-chat-page .kl-message-stamp .kl-message-receipt svg { width: 18px; }
-.kl-chat-page .kl-message-stamp .kl-message-receipt[data-state="read"] { color: color-mix(in srgb, var(--kl-accent), white 12%); }
+.kl-panel[data-platform-preview="true"] .kl-message-stamp .kl-message-receipt { color: var(--kl-muted); pointer-events: auto; }
+.kl-panel[data-platform-preview="true"] .kl-message-receipt svg { height: 11px; vertical-align: middle; }
+.kl-panel[data-platform-preview="true"] .kl-message-receipt path { stroke-width: 1.5; stroke-linejoin: round; }
+.kl-panel[data-platform-preview="true"] .kl-message-receipt[data-state="read"] { color: light-dark(#006ab0, #69c5ff); }
 .kl-chat-page .kl-message-row:is([data-group="middle"], [data-group="end"]) .kl-chat-message-heading:not(:has(.kl-message-room, .kl-message-retry-actions)) {
   min-height: 0;
   height: 0;
@@ -332,7 +335,7 @@ export const CHAT_PAGE_STYLES = `
   flex-direction: column;
   gap: 1px;
 }
-.kl-chat-page .kl-message-row:is(:hover, :focus-within, [data-actions="true"]) .kl-chat-message-heading .kl-message-meta { opacity: 1; }
+.kl-chat-page .kl-message-row:is(:hover, :focus-within, [data-actions="true"], [data-direction="outgoing"]) .kl-chat-message-heading:not(:has(.kl-message-room, .kl-message-retry-actions)) .kl-message-meta { opacity: 1; }
 .kl-panel[data-platform-preview="true"] .kl-chat-page .kl-message-row[data-group] .kl-message-bubble {
   position: static;
   grid-area: 1 / 2;
@@ -352,7 +355,6 @@ export const CHAT_PAGE_STYLES = `
 }
 .kl-panel[data-platform-preview="true"] .kl-chat-page .kl-message-row:is([data-group="middle"], [data-group="end"]) .kl-message-bubble { padding-block: 5px; }
 .kl-panel[data-platform-preview="true"] .kl-chat-page .kl-message-row .kl-message-content { font-family: "KikiLink Emoji", var(--kl-font, Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); font-size: calc(var(--kl-type-body) + 1px); line-height: 1.65; }
-.kl-chat-page .kl-message-row[data-direction="outgoing"] .kl-message-link { color: var(--kl-gold); }
 .kl-chat-page .kl-message-row .kl-message-reply {
   display: block;
   margin: 4px 0 6px;
@@ -606,7 +608,7 @@ export const CHAT_PAGE_STYLES = `
   font-size: 8px;
   pointer-events: none;
 }
-.kl-panel[data-platform-preview="true"] .kl-group-thread-preview .kl-group-message[data-own="true"][data-grouped] .kl-social-meta { right: 0; left: auto; }
+.kl-panel[data-platform-preview="true"] .kl-group-thread-preview .kl-group-message[data-own="true"][data-grouped] .kl-social-meta { right: 0; left: auto; opacity: 1; }
 .kl-group-thread-preview .kl-group-message[data-grouped]:is(:hover, :focus-within) .kl-social-meta { opacity: 1; }
 .kl-group-thread-preview .kl-group-message .kl-social-meta .kl-message-stamp { display: inline-flex; align-items: center; gap: 4px; }
 .kl-group-thread-preview .kl-group-message[data-grouped] .kl-social-meta .kl-message-stamp { flex-direction: column; gap: 1px; }

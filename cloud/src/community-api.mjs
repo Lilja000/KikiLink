@@ -3,7 +3,7 @@ import { preferencesApi } from "./preferences.mjs";
 import { Mailbox } from "./mailbox.mjs";
 import { Relationships } from "./relationships.mjs";
 import { DirectMessages } from "./direct-messages.mjs";
-import { cursor, count, id, member, pageId, text, requireThat } from "./validation.mjs";
+import { cursor, count, directMessage, id, member, pageId, requireThat } from "./validation.mjs";
 
 /** Additive, account-authenticated routes on the existing Cloud application. */
 export function communityApi({ app, db, social, auth, changed }) {
@@ -57,7 +57,7 @@ export function communityApi({ app, db, social, auth, changed }) {
     mailbox.read(req.identity.member, input.id); reply.code(204).send();
   });
   app.post("/v1/direct/:member/messages", async (req, reply) => {
-    const input = z.object({ clientMessageId: id, text: text(4000).trim().min(1), createdAt: z.number().int().positive(), roomName: text(100).optional() }).strict().parse(req.body);
+    const input = directMessage.parse(req.body);
     return reply.code(201).send(direct.send(req.identity.member, pageId.parse(req.params.member), input));
   });
   app.get("/v1/direct/inbox", async req => {

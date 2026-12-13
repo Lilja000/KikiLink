@@ -21,7 +21,8 @@ export class FeedTools {
   }
   metadata(actor, postId) {
     const state = this.db.get("SELECT bookmarked,hidden,watching FROM feed_preferences WHERE owner=? AND post_id=?", actor, postId);
-    return { bookmarked: !!state?.bookmarked, hidden: !!state?.hidden, watching: !!state?.watching,
+    return { viewed: !!this.db.get("SELECT 1 FROM feed_views WHERE post_id=? AND member_number=?", postId, actor),
+      bookmarked: !!state?.bookmarked, hidden: !!state?.hidden, watching: !!state?.watching,
       spoilerMediaIds: this.db.all("SELECT asset_id FROM feed_media WHERE post_id=? AND spoiler=1 ORDER BY position", postId).map(row => row.asset_id),
       poll: this.poll(actor, postId) };
   }
@@ -29,7 +30,10 @@ export class FeedTools {
     const ids = [...new Set(posts.map(post => post.id))];
     if (!ids.length) return new Map();
     const placeholders = ids.map(() => "?").join(",");
-    const result = new Map(ids.map(id => [id, { bookmarked: false, hidden: false, watching: false, spoilerMediaIds: [], poll: null }]));
+    const result = new Map(ids.map(id => [id, { viewed: false, bookmarked: false, hidden: false, watching: false, spoilerMediaIds: [], poll: null }]));
+    for (const row of this.db.all(`SELECT post_id FROM feed_views WHERE member_number=? AND post_id IN (${placeholders})`, actor, ...ids)) {
+      result.get(row.post_id).viewed = true;
+    }
     for (const row of this.db.all(`SELECT * FROM feed_preferences WHERE owner=? AND post_id IN (${placeholders})`, actor, ...ids)) {
       Object.assign(result.get(row.post_id), { bookmarked: !!row.bookmarked, hidden: !!row.hidden, watching: !!row.watching });
     }

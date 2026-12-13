@@ -71,16 +71,25 @@ export const post = postFields.extend({ poll: poll.optional() })
   )
   .refine(validMedia, "Invalid or duplicate media");
 export const postEdit = postFields.extend({ revision: z.number().int().positive() }).refine(validMedia, "Invalid or duplicate media");
-export const message = z
-  .object({
+const messageBody = z.object({
+  text: text(4000).trim(),
+  mediaIds: z.array(id).max(4).default([]),
+});
+const validMessage = ({ text, mediaIds }) =>
+  (text.length > 0 || mediaIds.length > 0) && new Set(mediaIds).size === mediaIds.length;
+export const directMessage = messageBody.extend({
+  clientMessageId: id, createdAt: z.number().int().positive(), roomName: text(100).optional(),
+}).strict().refine(validMessage);
+export const message = messageBody
+  .extend({
     clientId: id,
-    text: text(4000).trim().min(1),
     membershipVersion: z.number().int().positive(),
     keyVersion: z.number().int().positive(),
     schemaVersion: z.literal(1),
     encryption: z.literal("server-aes-256-gcm"),
   })
-  .strict();
+  .strict()
+  .refine(validMessage);
 export const targetType = z.enum([
   "profile",
   "post",

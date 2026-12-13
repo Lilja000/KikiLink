@@ -76,7 +76,7 @@ it("rechecks a former Cloud peer against the independent BC friendship without d
   expect(await direct.deliveryRoute(202, true)).toBe(false);
 });
 
-it("keeps Cloud acceptance unchecked and shows checks only for recipient delivery and Read", async () => {
+it("shows one check for Cloud acceptance and delivery and two for Read", async () => {
   const h = setup(), serverId = crypto.randomUUID(); let input: { clientMessageId: string } | undefined;
   h.request.mockImplementation(async (method, path, body) => {
     if (method === "POST" && path.endsWith("/messages")) { input = body as typeof input; throw new CloudError("network_unavailable"); }
@@ -104,8 +104,8 @@ it("keeps Cloud acceptance unchecked and shows checks only for recipient deliver
   await reopened.sync(); expect(await h.chat.getMessages(202)).toHaveLength(1);
   expect((await h.chat.getMessages(202))[0]?.delivery).toBe("sent");
   updateMessageReceipt(indicator, directReceiptState((await h.chat.getMessages(202))[0]?.delivery));
-  expect(indicator.dataset.state).toBe("pending");
-  expect(indicator.hasAttribute("title")).toBe(false);
+  expect(indicator.dataset.state).toBe("sent");
+  expect(indicator.title).toBe("Sent to Cloud");
   receipt = "delivered"; await reopened.sync(); expect((await h.chat.getMessages(202))[0]?.delivery).toBe("delivered");
   updateMessageReceipt(indicator, directReceiptState((await h.chat.getMessages(202))[0]?.delivery));
   expect(indicator.dataset.state).toBe("sent");

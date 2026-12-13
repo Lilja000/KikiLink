@@ -323,6 +323,30 @@ describe("LinkPresenceService", () => {
     }
   });
 
+  it("shows a live room peer before opening the addon and drops proof on departure", () => {
+    const { service, bus } = setup({ inRoom: true });
+    service.start();
+    const packet = { senderNumber: 123, payload: JSON.stringify({ t: "pc", v: "2.0.13", g: 3 }) };
+    bus.emit("bc:protocol", { ...packet, channel: "beep" });
+    expect(service.hasRoomPeer(123)).toBe(false);
+    bus.emit("bc:protocol", { ...packet, channel: "room" });
+    expect(service.hasRoomPeer(123)).toBe(true);
+    bus.emit("bc:room-member-left", { memberNumber: 123 });
+    expect(service.hasRoomPeer(123)).toBe(false);
+    service.stop();
+  });
+
+  it("retries a missed room discovery once without polling", () => {
+    vi.useFakeTimers();
+    const { service, broadcastKikiLinkProtocol } = setup({ inRoom: true });
+    broadcastKikiLinkProtocol.mockReturnValue(false);
+    service.start();
+    vi.advanceTimersByTime(60_000);
+    const queries = broadcastKikiLinkProtocol.mock.calls.filter(([payload]) => JSON.parse(payload).t === "pq");
+    expect(queries).toHaveLength(2);
+    service.stop();
+  });
+
   it("survives a throwing room broadcast and still cleans up lifecycle timers", () => {
     vi.useFakeTimers();
     const { service, broadcastKikiLinkProtocol } = setup({ inRoom: true });

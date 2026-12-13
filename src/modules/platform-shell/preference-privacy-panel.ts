@@ -37,6 +37,7 @@ export class PreferencePrivacyPanel {
   constructor(readonly client: Client, readonly activity: AccountActivity, readonly editRatings: () => void) {
     this.#origin = client.origin;
     this.audienceEditor.disabled = true;
+    this.audienceEditor.className = "kl-select";
     this.audienceEditor.setAttribute("aria-haspopup", "dialog");
     this.audienceEditor.setAttribute("aria-label", "Edit preferences and compatibility audience");
     this.#dialog.element.addEventListener("close", () => {

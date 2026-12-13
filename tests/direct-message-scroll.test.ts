@@ -331,3 +331,22 @@ it('respects a later scroll gesture when a Direct refresh finishes reading local
   await refresh;
   expect(h.history.scrollTop).toBe(300);
 });
+
+it("keeps a Direct pin visible after reopening and removes the banner when unpinned", async () => {
+  const { root, view, history, service } = await setup();
+  const pin = root.querySelector<HTMLButtonElement>(".kl-direct-pin")!;
+  const toggle = (label: string) => {
+    history.querySelector<HTMLButtonElement>(".kl-message-options")!.click();
+    const action = [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === label);
+    expect(action).toBeDefined();
+    action!.click();
+  };
+  toggle("Pin message");
+  await vi.waitFor(() => expect(pin.hidden).toBe(false));
+  expect(pin.textContent).toContain("A received image");
+  await view.openChat(202, "Seraphine");
+  expect(pin.hidden).toBe(false);
+  toggle("Unpin message");
+  await vi.waitFor(() => expect(pin.hidden).toBe(true));
+  expect((await service.getMessages(202))[0]?.localPin).toBeUndefined();
+});

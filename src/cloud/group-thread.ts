@@ -17,14 +17,14 @@ import { SocialUI } from "./social-ui";
 import { GroupLiveView } from "./group-live";
 import { CloudError } from "./client";
 import { MessageInteraction } from "../modules/link-chat/message-interaction";
-import { messageActions, copyMessageText, shouldSendMessage } from "../modules/link-chat/message-controls";
+import { clipboardImages, messageActions, copyMessageText, shouldSendMessage } from "../modules/link-chat/message-controls";
 import { ReplyComposer, replyPreview } from "../modules/link-chat/reply-composer";
 import { parseInlineReplyContext } from "../modules/link-chat/message-reply";
 import { kikiIcon } from "../modules/link-chat/icons";
 import { bindClockText } from "../core/time-format";
 import { messageReceiptIndicator, updateMessageReceipt } from "../modules/link-chat/message-receipt";
 import { TEXT_FORMAT_HINT } from "../modules/link-chat/text-format";
-import { parseMessageLinks } from "../modules/link-chat/media";
+import { messageLink, parseMessageLinks } from "../modules/link-chat/media";
 import type { CloudGroup, CloudMessage, CloudPage, CloudGroupLive } from "./types";
 import { appendMentionText, shiftMentions } from './mentions';
 import { MentionPicker } from './mention-picker';
@@ -241,8 +241,7 @@ export class CloudGroupThread {
       else if (upload) { upload.files = []; upload.error = ""; this.#notifyDraft(); }
     }, "close", "kl-social-button", false);
     this.#retryUpload = ui.button("Retry upload", () => this.#uploadImages(), "refresh", "kl-social-button", false);
-    this.#imageInput.addEventListener("change", () => {
-      const files = [...(this.#imageInput.files ?? [])]; this.#imageInput.value = "";
+    const attachImages = (files: File[]) => {
       if (!files.length || !this.#editable() || !this.#imageInput.isConnected || !options.groupMessageMedia || this.#sendState.pending || this.#sendState.upload?.files.length) return;
       if (files.length + (this.draft.mediaIds?.length ?? 0) > 4 || files.some(file => !["image/png", "image/jpeg", "image/webp"].includes(file.type) || !file.size || file.size > 5 * 1024 ** 2)) {
         this.#sendState.upload = { files: [], progress: 0, error: "Choose up to 4 PNG, JPEG or WebP images, up to 5 MiB each." }; this.#notifyDraft(); return;
@@ -251,6 +250,18 @@ export class CloudGroupThread {
       this.#forkRestored();this.#draftAction();
       this.#sendState.upload = { files, generation:this.#source?.generation, progress: 0, error: "" };
       void this.#uploadImages();
+    };
+    this.#imageInput.addEventListener("change", () => {
+      const files = [...(this.#imageInput.files ?? [])];
+      this.#imageInput.value = "";
+      attachImages(files);
+    });
+    this.#draft.addEventListener("paste", event => {
+      if (this.#attach.disabled || this.#draft.readOnly || !this.#editable()) return;
+      const files = clipboardImages(event);
+      if (!files.length) return;
+      event.preventDefault();
+      attachImages(files);
     });
     this.#send.disabled = !this.#reply.hasContent;
     this.#retryButton = ui.button("Retry", () => {
@@ -583,7 +594,7 @@ export class CloudGroupThread {
       try { fresh = await this.#historyRequest<CloudGroup>("GET", `/v1/groups/${this.group.id}`); }
       catch (error) { if (error instanceof CloudError && error.status === 404 && version === this.#version) { await this.options.membershipChanged(); return; } throw error; }
       if (version !== this.#version) return;
-      this.group.pinnedMessage = fresh.pinnedMessage ?? null; this.group.pinRevision = fresh.pinRevision ?? 0; this.#renderPin();
+      this.#applyPin(fresh);
       if (fresh.membershipVersion !== this.group.membershipVersion || fresh.revision !== this.group.revision) { await this.options.membershipChanged(); return; }
       if (this.#loading) return;
       if (this.#browsingPin) {
@@ -782,7 +793,7 @@ export class CloudGroupThread {
     const reply = message.text ? parseInlineReplyContext(message.text) : undefined;
     if (reply) content.append(replyPreview(reply));
     const text = reply?.content ?? message.text ?? "Message removed";
-    appendMentionText(content, text, parseMessageLinks(text), undefined,
+    appendMentionText(content, text, parseMessageLinks(text), link => messageLink(text, link),
       shiftMentions(message.mentions, (message.text?.length ?? 0) - text.length),
       member => { if (!this.ui.options.isBlocked(member)) this.ui.options.openProfile(member, `Member ${member}`); });
     const bubble = element("div", { className: "kl-group-message-bubble kl-message-bubble" }, content);
@@ -952,6 +963,13 @@ export class CloudGroupThread {
     if (row.dataset.messageId) this.#loadedMessages.delete(row.dataset.messageId);
     delete row.dataset.actionable; this.#controls.close();
   }
+  #applyPin(update: Pick<CloudGroup, "pinRevision" | "pinnedMessage">): void {
+    // A background refresh started before the pin request may finish after it.
+    if ((update.pinRevision ?? 0) < (this.group.pinRevision ?? 0)) return;
+    this.group.pinRevision = update.pinRevision ?? 0;
+    this.group.pinnedMessage = update.pinnedMessage ?? null;
+    this.#renderPin();
+  }
   #renderPin(): void {
     const pin = this.group.pinnedMessage && this.#project(this.group.pinnedMessage);
     const unpin=this.#pinAction(null);this.#pinRemove.onclick=()=>{void this.ui.options.run(unpin);};
@@ -981,11 +999,25 @@ export class CloudGroupThread {
       let pin:Pick<CloudGroup,'pinnedMessage'|'pinRevision'>;
       if(queue&&source){
         const entry=queue.capture(`${this.group.id}:pin`,{action:'pin',groupId:this.group.id,membershipVersion:this.group.membershipVersion,label:`${this.group.title} · ${messageId?'pin message':'unpin message'}`},source,{messageId,revision});
-        if(entry.intent.pending||!await queue.perform(entry,()=>this.#active&&version===this.#version))return;
-        pin=await this.#historyRequest<CloudGroup>('GET',`/v1/groups/${this.group.id}`);
+        if (entry.intent.pending) {
+          this.#pinStatus.textContent = "Review the unfinished group change before changing this pin.";
+          this.#pinStatus.hidden = false;
+          return;
+        }
+        let confirmed: Pick<CloudGroup, "pinnedMessage" | "pinRevision"> | undefined;
+        const applied = await queue.perform(entry, () => this.#active && version === this.#version, value => {
+          // Some Cloud versions return a receipt only. Use a full pin response
+          // immediately so a delayed group read cannot undo a successful change.
+          const result = value as CloudGroup | null;
+          if (result?.pinRevision === revision + 1 && (result.pinnedMessage?.id ?? null) === messageId &&
+              result.pinnedMessage !== undefined) confirmed = result;
+        });
+        if (!applied) return;
+        pin = confirmed ?? await this.#historyRequest<CloudGroup>("GET", `/v1/groups/${this.group.id}`);
       }else pin=await this.ui.options.client.request<Pick<CloudGroup,'pinnedMessage'|'pinRevision'>>('PUT',`/v1/groups/${this.group.id}/pin`,{messageId,revision});
       if (version !== this.#version) return;
-      Object.assign(this.group, pin); this.#renderPin(); this.#controls.close();
+      this.#pinStatus.hidden = true;
+      this.#applyPin(pin); this.#controls.close();
       if (this.options.platformPreview) this.#syncMessageLayout();
     } catch (error) {
       if (version === this.#version && error instanceof CloudError && error.status === 409) await this.updates();

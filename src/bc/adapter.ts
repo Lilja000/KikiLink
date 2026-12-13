@@ -1776,6 +1776,12 @@ export class BCAdapter {
         // Native handlers finish loading ChatRoomData before we inspect it.
         queueMicrotask(() => { if (isCurrent()) this.#observeRoom(); });
       });
+      bind("ChatRoomSyncMemberLeave", (data: { SourceMemberNumber?: number } | null) => {
+        const member = data?.SourceMemberNumber;
+        if (typeof member === "number" && Number.isSafeInteger(member) && member > 0) {
+          this.bus.emit("bc:room-member-left", { memberNumber: member });
+        }
+      });
       bind("connect", this.#socketConnectListener);
       bind("disconnect", this.#socketDisconnectListener);
       if (isCurrent() && socket.connected !== false) this.#socketConnectListener();

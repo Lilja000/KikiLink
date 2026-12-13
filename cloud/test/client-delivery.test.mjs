@@ -142,7 +142,7 @@ test("Two real clients recover Direct delivery/read and offline Feed counts afte
   await alice.direct.send(202, "Fixture 202", "Saved while recipient is offline");
   await until(async () => (await alice.chat.getMessages(202))[0]?.delivery === "sent", "Server did not confirm Sent");
   assert.equal(f.db.get("SELECT state FROM direct_messages").state, "sent");
-  assert.equal(directReceiptState((await alice.chat.getMessages(202))[0].delivery), undefined, "Cloud storage without recipient acknowledgement must stay unchecked");
+  assert.equal(directReceiptState((await alice.chat.getMessages(202))[0].delivery), "sent", "Cloud acceptance shows one sent check");
   alice.close(); await f.app.close(); f.db.close();
   const reopened = new Database(f.path);
   api = createApp({ db: reopened, keys: f.keys, storage: f.storage, config: f.config });

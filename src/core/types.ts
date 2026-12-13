@@ -342,6 +342,7 @@ export interface KikiLinkEvents {
   "bc:ready": { memberNumber: number };
   "bc:reconnected": { memberNumber: number };
   "bc:room-changed": Record<string, never>;
+  "bc:room-member-left": { memberNumber: number };
   "beep:received": BeepEvent;
   "beep:sent": BeepEvent;
   "bc:online-friends": { friends: OnlineFriend[]; receivedAt: number };

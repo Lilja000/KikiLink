@@ -153,11 +153,8 @@ export class RoomBlossomBadge {
       return;
     }
     if (!this.#config.enabled || !this.#iconsAreVisible()) return;
-    // The flower means a known KikiLink user, as it does on addon avatars. Cloud profile proof
-    // remains valid when native discovery has not arrived or its short live-presence TTL expired.
-    // It does not grant native chat/group capabilities and must never fetch from the draw loop.
-    if (!this.#presence.hasCompatiblePeer(character.MemberNumber) &&
-      !this.hasCloudAddonProfile(character.MemberNumber)) return;
+    // A saved Cloud profile can outlive an installation by years.
+    if (!this.#presence.hasRoomPeer(character.MemberNumber)) return;
 
     const position = resolveRoomBadgePosition(this.#config.position, { x, y, zoom });
     this.#draw(position, character.MemberNumber);
@@ -256,7 +253,6 @@ export class RoomBlossomBadge {
     adapter: BCAdapter,
     settings: SettingsStore,
     presence: LinkPresenceService,
-    private readonly hasCloudAddonProfile: (memberNumber: number) => boolean = () => false,
     private readonly canRender: () => boolean = () => true,
   ) {
     this.#adapter = adapter;

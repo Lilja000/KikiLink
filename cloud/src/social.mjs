@@ -69,6 +69,19 @@ export class Social {
     );
     return a;
   }
+  // Called in the same transaction as the encrypted message. The ordered
+  // attachment list is inside the envelope, this table only grants access.
+  attachMessageImages(actor, mediaIds, messageId, directId) {
+    for (const asset of mediaIds) {
+      this.assetFor(actor, asset, "feed");
+      requireThat(
+        !this.db.get("SELECT 1 FROM feed_media WHERE asset_id=?", asset) &&
+        !this.db.get("SELECT 1 FROM message_media WHERE asset_id=?", asset),
+        409, "media_in_use",
+      );
+      this.db.run("INSERT INTO message_media(asset_id,message_id,direct_id) VALUES(?,?,?)", asset, messageId, directId);
+    }
+  }
   putProfile(actor, input) {
     return this.db.transaction(() => {
       const old = this.db.get(
@@ -553,6 +566,7 @@ export class Social {
       sequence: row.sequence,
       clientId: row.client_id,
       text: body?.text ?? null,
+      ...(body?.mediaIds?.length ? { mediaIds: body.mediaIds } : {}),
       schemaVersion: row.schema_version,
       encryption: row.encryption,
       membershipVersion: row.membership_version,
@@ -565,6 +579,7 @@ export class Social {
   send(actor, conversationId, input) {
     return this.db.transaction(() => {
       const m = this.conversation(actor, conversationId);
+      const mediaIds = input.mediaIds ?? [];
       const old = this.db.get(
         "SELECT * FROM messages WHERE conversation_id=? AND sender=? AND client_id=?",
         conversationId,
@@ -574,7 +589,10 @@ export class Social {
       if (old) {
         requireThat(old.sequence >= m.joined_sequence);
         const view = this.messageView(old, actor);
-        requireThat(view.text === input.text, 409, "idempotency_conflict");
+        requireThat(
+          view.text === input.text && JSON.stringify(view.mediaIds ?? []) === JSON.stringify(mediaIds),
+          409, "idempotency_conflict",
+        );
         return view;
       }
       requireThat(
@@ -587,7 +605,7 @@ export class Social {
         at = this.now();
       const envelope = encrypt(
         this.conversationKey(conversationId, m.key_version),
-        { text: input.text },
+        { text: input.text, mediaIds },
         `message:${conversationId}:${msgId}:${actor}:${m.membership_version}:${m.key_version}`,
       );
       this.db.run(
@@ -605,6 +623,7 @@ export class Social {
         at,
         null,
       );
+      this.attachMessageImages(actor, mediaIds, msgId, null);
       this.db.run(
         "UPDATE conversations SET next_sequence=next_sequence+1 WHERE id=?",
         conversationId,

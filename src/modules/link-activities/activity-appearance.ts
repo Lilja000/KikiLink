@@ -23,6 +23,22 @@ function itemSignature(items: BCAppearanceItem[]): string {
   })));
 }
 
+// A single clothing change uses BC's member-addressed item update. It also
+// refreshes the room's cached appearance, which BC can reapply on the next sync.
+function changedClothingSlot(character: BCCharacter, original: AppearanceSnapshot): string | undefined {
+  if (JSON.stringify(character.ActivePoseMapping) !== JSON.stringify(original.poses)) return;
+  const previous = new Map(original.items.map(item => [item.Asset.Group.Name, item]));
+  const changed: BCAppearanceItem[] = [];
+  for (const item of character.Appearance ?? []) {
+    const old = previous.get(item.Asset.Group.Name);
+    if (!old || itemSignature([old]) !== itemSignature([item])) changed.push(item);
+    previous.delete(item.Asset.Group.Name);
+  }
+  changed.push(...previous.values());
+  const item = changed[0];
+  if (changed.length === 1 && item && isClothingGroup(item.Asset.Group)) return item.Asset.Group.Name;
+}
+
 /** Prepare every changed character before publishing any of them.
  * BC r131 documents room update and own database sync as separate operations.
  * There is no two-character server transaction/ack; a synchronous failure gets
@@ -37,10 +53,12 @@ export function publishActivityAppearance(
   if (!changed.length) return true;
   const player = currentPlayer();
   const ownChanged = player !== undefined && changed.includes(player);
-  const attempted: BCCharacter[] = [];
+  const attempted: Array<() => void> = [];
   let databaseAttempted = false;
   const stillAllowed = (): boolean => !!player && contextValid() && currentPlayer() === player && changed.every(character => {
-    if (!canAffectCharacter(player, character)) return false;
+    if (!canAffectCharacter(player, character) || (character !== player && character.IsOnline?.() === false) ||
+        (typeof ChatRoomAllowCharacterUpdate !== "undefined" && !ChatRoomAllowCharacterUpdate) ||
+        (typeof ServerPlayerIsInChatRoom === "function" && !ServerPlayerIsInChatRoom())) return false;
     const original = before.find(snapshot => snapshot.character === character)?.items ?? [];
     const clothes = (items: BCAppearanceItem[]) => items.filter(item => isClothingGroup(item.Asset.Group));
     const clothingChanged = itemSignature(clothes(original)) !== itemSignature(clothes(character.Appearance ?? []));
@@ -69,8 +87,12 @@ export function publishActivityAppearance(
     if (!stillAllowed() || changed.some((character, i) => signature(character) !== expected[i])) throw new Error("Appearance changed during preparation");
     for (const character of changed) {
       if (!stillAllowed()) throw new Error("Room changed during appearance update");
-      attempted.push(character);
-      withBCNetworkReason("appearance-update", () => ChatRoomCharacterUpdate(character));
+      const original = before.find(snapshot => snapshot.character === character);
+      const slot = original && character !== player && typeof ChatRoomCharacterItemUpdate === "function"
+        ? changedClothingSlot(character, original) : undefined;
+      const send = slot ? () => ChatRoomCharacterItemUpdate(character, slot) : () => ChatRoomCharacterUpdate(character);
+      attempted.push(send);
+      withBCNetworkReason("appearance-update", send);
     }
     if (ownChanged) {
       if (!stillAllowed()) throw new Error("Player changed during appearance update");
@@ -83,8 +105,8 @@ export function publishActivityAppearance(
     // A send can throw after another hook already handed it off. Correct only
     // this still-current room synchronously, with the restored final state.
     if (contextValid()) {
-      for (const character of attempted) {
-        try { withBCNetworkReason("appearance-rollback", () => ChatRoomCharacterUpdate(character)); } catch { /* No unbounded retries. */ }
+      for (const send of attempted) {
+        try { withBCNetworkReason("appearance-rollback", send); } catch { /* No unbounded retries. */ }
       }
       if (databaseAttempted && currentPlayer() === player) {
         try { withBCNetworkReason("appearance-rollback", () => ServerPlayerAppearanceSync()); } catch { /* No queued stale save. */ }

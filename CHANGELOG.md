@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.14
+
+- Links open in a new tab, sent and read checks are back, and you can paste images straight into chat.
+- Pin messages in Direct and Groups. Paste an image with Ctrl+V when attachments are enabled.
+- The eye in the bottom right of a Feed post shows unique views when Cloud supplies the count.
+- Custom activities now keep transferred clothing on the recipient. Flower markers refresh when you enter a room.
+- The mobile chat controls stay in place when the keyboard opens. Group settings, profile privacy and the Cloud activity log use consistent buttons.
+
 ## 2.0.13
 
 - Cloud reconnects when the Club account becomes available again. Routine token renewal keeps pending requests and live updates running. Signing out or changing accounts discards replies from the previous session.
