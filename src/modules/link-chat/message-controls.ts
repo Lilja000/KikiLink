@@ -45,3 +45,17 @@ export function shouldSendMessage(event: KeyboardEvent, enterToSend: boolean): b
   return event.key === "Enter" && !event.isComposing &&
     (event.ctrlKey || event.metaKey || (enterToSend && !event.shiftKey && !event.altKey));
 }
+
+/** Leave text-only clipboard events to the browser, including rich text with links. */
+export function clipboardImages(event: ClipboardEvent): File[] {
+  const data = event.clipboardData;
+  if (!data || event.defaultPrevented) return [];
+  const files = Array.from(data.files ?? []).filter(file => file.type.startsWith("image/"));
+  if (files.length) return files;
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) files.push(file);
+  }
+  return files;
+}

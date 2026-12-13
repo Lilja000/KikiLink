@@ -972,7 +972,7 @@ export class CloudClient {
   }
   isProfileBlocked(member: number): boolean { return this.#blocked.has(member) || this.options.isBlocked(member); }
   /**
-   * Known addon identity for the room canvas, not live presence or fresh profile metadata.
+   * Known addon identity for cached profiles, independent of live room presence.
    * Like a painted avatar's flower, this survives metadata expiry within the bounded account
    * cache. Block, denial, replacement/default, eviction and disconnect still remove the proof.
    * No profile cloning, storage, or network work runs per frame.

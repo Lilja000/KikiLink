@@ -8,9 +8,9 @@ sharp.concurrency(1);
 const HOUR = 3600000,
   DAY = 24 * HOUR;
 export class Media {
-  constructor(social, storage, auth) {
+  constructor(social, storage, auth, direct) {
     const { db, config, now } = social;
-    Object.assign(this, { social, storage, auth, db, config, now });
+    Object.assign(this, { social, storage, auth, direct, db, config, now });
   }
   async upload(actor, kind, bytes, mime) {
     const limits = this.config.limits;
@@ -104,7 +104,10 @@ export class Media {
       // Deduplicate only unused media owned by this user and of this purpose.
       const duplicate = this.db.get(
         `SELECT a.id FROM storage_assets a WHERE owner=? AND kind=? AND sha256=? AND state='ready'
-        AND NOT EXISTS(SELECT 1 FROM profile_media WHERE asset_id=a.id) AND NOT EXISTS(SELECT 1 FROM feed_media WHERE asset_id=a.id) AND NOT EXISTS(SELECT 1 FROM group_media WHERE asset_id=a.id) LIMIT 1`,
+        AND NOT EXISTS(SELECT 1 FROM profile_media WHERE asset_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM message_media WHERE asset_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM feed_media WHERE asset_id=a.id)
+        AND NOT EXISTS(SELECT 1 FROM group_media WHERE asset_id=a.id) LIMIT 1`,
         actor,
         kind,
         checksum,
@@ -167,7 +170,19 @@ export class Media {
       const group = this.db.get(
         "SELECT 1 FROM group_media a JOIN group_members m ON m.group_id=a.group_id WHERE a.asset_id=? AND m.member_number=? AND m.status='active'", id, actor,
       );
-      requireThat(profile?.visible === 1 || (post && post.deleted_at === null) || group);
+      if (profile?.visible === 1 || (post && post.deleted_at === null) || group) return row;
+      const direct = this.config.communityEnabled && this.db.get(
+        `SELECT dm.sender FROM message_media a JOIN direct_messages dm ON dm.id=a.direct_id
+         WHERE a.asset_id=? AND dm.recipient=? AND dm.payload IS NOT NULL
+         AND dm.state IN ('sent','delivered') AND dm.expires_at>?`, id, actor, this.now(),
+      );
+      requireThat((direct && this.direct.allowed(direct.sender, actor)) || this.db.get(
+        `SELECT 1 FROM message_media a JOIN messages msg ON msg.id=a.message_id
+         JOIN conversations c ON c.id=msg.conversation_id JOIN group_members m ON m.group_id=c.group_id
+         WHERE a.asset_id=? AND m.member_number=? AND m.status='active' AND msg.sequence>=m.joined_sequence
+         AND msg.deleted_at IS NULL AND msg.created_at>=?`,
+        id, actor, this.now() - 30 * DAY,
+      ));
     }
     return row;
   }
@@ -187,6 +202,7 @@ export class Media {
     requireThat(
       !this.db.get("SELECT 1 FROM profile_media WHERE asset_id=?", id) &&
         !this.db.get("SELECT 1 FROM feed_media WHERE asset_id=?", id) &&
+        !this.db.get("SELECT 1 FROM message_media WHERE asset_id=?", id) &&
         !this.db.get("SELECT 1 FROM group_media WHERE asset_id=?", id),
       409,
       "media_in_use",
@@ -198,6 +214,7 @@ export class Media {
   async cleanup() {
     const removable = `(a.state='deleting' OR a.expires_at<=?)
       AND NOT EXISTS(SELECT 1 FROM profile_media WHERE asset_id=a.id)
+      AND NOT EXISTS(SELECT 1 FROM message_media WHERE asset_id=a.id)
       AND NOT EXISTS(SELECT 1 FROM feed_media WHERE asset_id=a.id)
       AND NOT EXISTS(SELECT 1 FROM group_media WHERE asset_id=a.id)`;
     const now = this.now();

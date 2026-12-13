@@ -54,6 +54,25 @@ describe("live item transfer", () => {
       transferClothing: { direction, slots } }] })).toBe(true);
     return sequence;
   }
+  it("publishes the recipient's hat to BC's item sync and persists the giver separately", () => {
+    actor.Appearance = [ServerBundledItemToAppearanceItem("Female3DCG", template())!];
+    const expected = actor.Appearance.map(bundle);
+    let roomAppearance: ClothingTemplate[] = [];
+    vi.stubGlobal("CharacterRefresh", vi.fn());
+    vi.stubGlobal("ChatRoomCharacterItemUpdate", vi.fn((C: BCCharacter) => { roomAppearance = C.Appearance!.map(bundle); }));
+    vi.stubGlobal("ChatRoomCharacterUpdate", vi.fn());
+    vi.stubGlobal("ServerPlayerAppearanceSync", vi.fn());
+    const sequence = startTransfer();
+    expect(ChatRoomCharacterItemUpdate).toHaveBeenCalledWith(target, "EchoHat2");
+    expect(ChatRoomCharacterUpdate).toHaveBeenCalledTimes(1);
+    expect(ChatRoomCharacterUpdate).toHaveBeenCalledWith(actor);
+    expect(ServerPlayerAppearanceSync).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1500);
+    expect(roomAppearance).toEqual(expected);
+    expect(target.Appearance!.map(bundle)).toEqual(expected);
+    expect(actor.Appearance).toEqual([]);
+    sequence.cancel();
+  });
   it.each(["self-to-target", "target-to-self", "swap"] as const)("prepares complete %s state, updates each room character once, and separately persists self", direction => {
     actor.Appearance = [ServerBundledItemToAppearanceItem("Female3DCG", template())!, { Asset: assets[3]!, Color: "#aabbcc" }];
     target.Appearance = [{ Asset: assets[1]! }, { Asset: assets[2]!, Property: { Rotation: 3 } }];

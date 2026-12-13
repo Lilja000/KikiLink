@@ -222,7 +222,7 @@ export class ChatService {
       const replacement = { ...message };
       if (pinned) replacement.localPin = true;
       else delete replacement.localPin;
-      await this.#replaceRetainedMessage(replacement);
+      if (!await this.#replaceRetainedMessage(replacement)) throw new Error("This message is no longer available.");
     });
   }
 

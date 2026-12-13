@@ -233,7 +233,6 @@ export const SETTINGS_STYLES = `
 .kl-cloud-overview .kl-cloud-status h3 { font-size:14px; }
 .kl-cloud-overview .kl-setting-tool-buttons { margin:0; gap:6px; }
 .kl-cloud-grid .kl-setting-tool-buttons button { background:transparent; }
-.kl-cloud-grid .kl-setting-tool-buttons button:last-child { border-color:transparent; color:var(--kl-muted); }
 .kl-cloud-overview .kl-account-toolbar .kl-select { width:auto; height:36px; padding:0 8px; font-size:11px; }
 .kl-cloud-overview .kl-account-toolbar > label { color:var(--kl-muted); font-size:11px; }
 .kl-cloud-overview .kl-sync-help { margin:0; }

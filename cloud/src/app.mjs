@@ -67,8 +67,7 @@ export function createApp({
   });
   const auth = new Auth(db, config, now),
     social = new Social(db, keys, config, now),
-    feed = new Feed(social),
-    media = new Media(social, storage, auth);
+    feed = new Feed(social);
   const live = new GroupLive(social);
   const events = new EventEmitter();
   events.setMaxListeners(110);
@@ -77,6 +76,7 @@ export function createApp({
   const changed = (kind, actor, groupId, recipients = []) =>
     events.emit("change", { kind, actor, groupId, recipients });
   const community = communityApi({ app, db, social, auth, changed });
+  const media = new Media(social, storage, auth, community.direct);
   const refreshFeatured = () => { if (feed.highlights.refresh()) changed("feed"); };
   const featuredTimer = setInterval(() => {
     try { refreshFeatured(); } catch { app.log.error({ event: "featured_refresh_failed" }); }
@@ -277,7 +277,7 @@ export function createApp({
     expiresAt: req.identity.expiresAt,
     moderator: config.moderators.has(req.identity.member),
     apiVersion: 1,
-    features: { feedViews: true, feedBookmarks: true, feedReplies: true, feedFilters: true, feedPolls: true, feedWatch: !!config.communityEnabled, feedHide: true, feedSpoilers: true, feedPins: true, feedFeatured: true, reactionDetails: true, preferences: !!config.communityEnabled, community: !!config.communityEnabled, directMessages: !!config.communityEnabled, readCursors: !!config.communityEnabled, messageReceipts: !!config.communityEnabled, reportReasons: true, groupPins: true, groupLive: true, groupInbox: true, groupAvatar: true, fullProfile: true, profileGradientAngle: true, feedSearch: true, messageChanges: true, reactions: reactionIds },
+    features: { feedViews: true, feedBookmarks: true, feedReplies: true, feedFilters: true, feedPolls: true, feedWatch: !!config.communityEnabled, feedHide: true, feedSpoilers: true, feedPins: true, feedFeatured: true, reactionDetails: true, preferences: !!config.communityEnabled, community: !!config.communityEnabled, directMessages: !!config.communityEnabled, directMessageMedia: !!config.communityEnabled, readCursors: !!config.communityEnabled, messageReceipts: !!config.communityEnabled, reportReasons: true, groupMessageMedia: true, groupPins: true, groupLive: true, groupInbox: true, groupAvatar: true, fullProfile: true, profileGradientAngle: true, feedSearch: true, messageChanges: true, reactions: reactionIds },
   }));
   app.get("/v1/privacy", async () => ({
     version: 1,
@@ -287,9 +287,9 @@ export function createApp({
       "opt-in profile and profile images",
       "feed posts, images, comments and reactions",
       "one view per post and member until post deletion",
-      "groups, accepted membership and encrypted messages",
+      "groups, accepted membership, encrypted message text and access-controlled image attachments",
       "blocks and encrypted reports",
-      "opt-in friend requests, mailbox and encrypted offline Direct messages",
+      "opt-in friend requests, mailbox, encrypted offline Direct messages and access-controlled image attachments",
       "private encrypted interest preferences (separate explicit consent)",
     ],
     messageProtection:

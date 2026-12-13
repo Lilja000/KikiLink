@@ -67,6 +67,7 @@ declare global {
   }
 
   interface BCCharacter {
+    IsOnline?(): boolean;
     ID?: number;
     MemberNumber: number;
     Name: string;
@@ -153,6 +154,8 @@ declare global {
   function CharacterSetFacialExpression(character: BCCharacter, group: string, expression: string | null, timer?: number, color?: string | readonly string[], fromQueue?: boolean): void;
   function CharacterRefresh(character: BCCharacter, push?: boolean, refreshDialog?: boolean): void;
   function CharacterAppearanceSetItem(character: BCCharacter, group: string, asset: BCAsset, color?: string | readonly string[] | null, difficulty?: number | null, member?: number | null): BCAppearanceItem | undefined;
+  var ChatRoomAllowCharacterUpdate: boolean;
+  function ChatRoomCharacterItemUpdate(character: BCCharacter, group: string): void;
   function ChatRoomCharacterUpdate(character: BCCharacter): void;
   function ServerPlayerAppearanceSync(): void;
   function InventoryAllow(character: BCCharacter, asset: BCAsset, prerequisites?: readonly string[], setDialog?: boolean): boolean;
@@ -165,7 +168,7 @@ declare global {
   function ValidationCanRemoveItem(item: BCAppearanceItem, params: unknown, isSwap: boolean): boolean;
   function ServerChatRoomGetAllowItem(source: BCCharacter, target: BCCharacter): boolean;
   function ServerBundledItemFromAppearanceItem(item: BCAppearanceItem): import("../core/appearance-template").ClothingTemplate;
-  function ServerBundledItemToAppearanceItem(family: string, item: import("../core/appearance-template").ClothingTemplate): BCAppearanceItem | null;
+  function ServerBundledItemToAppearanceItem(family: string, item: import("../core/appearance-template").ClothingTemplate, options?: { C: BCCharacter }): BCAppearanceItem | null;
   function ServerAppearanceLoadFromBundle(character: BCCharacter, family: string, bundle: import("../core/appearance-template").ClothingTemplate[], sourceMemberNumber?: number, appearanceFull?: boolean): boolean;
   function ValidationCanAddItem(item: BCAppearanceItem, params: unknown): boolean;
   function ValidationResolveCyclicBlocks(appearance: BCAppearanceItem[], diffMap: Record<string, [BCAppearanceItem | null, BCAppearanceItem | null]>): { appearance: BCAppearanceItem[]; valid: boolean };

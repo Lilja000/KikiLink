@@ -42,7 +42,7 @@ export function transferActivityClothing(actor: BCCharacter, counterpart: BCChar
       incoming: typeof fromItem): { item: BCAppearanceItem | null; after: typeof fromBefore } | undefined => {
       const previous = snapshot.find(item => item.Asset.Group.Name === slot) ?? null;
       if (previous && !clothingRemovable(actor, character, slot, new Set([slot]), new Set(), !!incoming)) return;
-      const candidate = incoming ? ServerBundledItemToAppearanceItem(character.AssetFamily!, structuredClone(incoming)) : null;
+      const candidate = incoming ? ServerBundledItemToAppearanceItem(character.AssetFamily!, structuredClone(incoming), { C: character }) : null;
       if (incoming && (!candidate || candidate.Asset.Group.Name !== slot || candidate.Asset.Name !== incoming.Name ||
         !isClothingGroup(candidate.Asset.Group) || candidate.Property?.LockedBy || InventoryItemHasEffect(candidate, "Lock", true) ||
         InventoryBlockedOrLimited(character, candidate) || !InventoryAllow(character, candidate.Asset, undefined, false) ||
@@ -114,7 +114,7 @@ export function wearActivityClothing(actor: BCCharacter, target: BCCharacter, in
     const previous = appearanceItem(target, group.Name);
     // A replacement must not remove locks or cascade into an unselected slot.
     if (previous && !clothingRemovable(actor, target, group.Name, new Set([group.Name]), new Set(), true)) return false;
-    const candidate = ServerBundledItemToAppearanceItem(target.AssetFamily, structuredClone(template));
+    const candidate = ServerBundledItemToAppearanceItem(target.AssetFamily, structuredClone(template), { C: target });
     if (!candidate || candidate.Asset.Group.Name !== group.Name || candidate.Asset.Name !== template.Name ||
       !isClothingGroup(candidate.Asset.Group) || candidate.Property?.LockedBy || InventoryItemHasEffect(candidate, "Lock", true) ||
       InventoryBlockedOrLimited(target, candidate) || !InventoryAllow(target, candidate.Asset, undefined, false)) return false;

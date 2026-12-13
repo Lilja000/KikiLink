@@ -95,6 +95,7 @@ export function sanitizePortableMessage(value: unknown): LinkMessage | undefined
     ...(typeof value.clientMessageId === "string" && /^[a-f0-9-]{36}$/u.test(value.clientMessageId) ? { clientMessageId: value.clientMessageId } : {}),
     ...(Array.isArray(value.cloudMediaIds) && value.cloudMediaIds.length <= 4 && value.cloudMediaIds.every(id => typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id)) ? { cloudMediaIds: [...new Set(value.cloudMediaIds)] as string[] } : {}),
     ...(Array.isArray(value.cloudAudioIds) && value.cloudAudioIds.length <= 1 && value.cloudAudioIds.every(id => typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id)) ? { cloudAudioIds: [...new Set(value.cloudAudioIds)] as string[] } : {}),
+    ...(value.localPin === true ? { localPin: true } : {}),
     ...(typeof value.cloudId === "string" && /^[a-f0-9-]{36}$/u.test(value.cloudId) ? { cloudId: value.cloudId } : {}),
     ...(typeof value.cloudGeneration === "string" && /^[a-f0-9]{32}$/u.test(value.cloudGeneration) ? { cloudGeneration: value.cloudGeneration } : {}),
     ...(typeof value.cloudSequence === "number" && Number.isSafeInteger(value.cloudSequence) && value.cloudSequence > 0 ? { cloudSequence: value.cloudSequence } : {}),

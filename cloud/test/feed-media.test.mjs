@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import sharp from "sharp";
-import { fixture } from "./helpers.mjs";
+import { fixture, group } from "./helpers.mjs";
 
 const image = async (color = "#aa2233") =>
   sharp({ create: { width: 80, height: 60, channels: 3, background: color } })
@@ -529,4 +529,48 @@ test("Only moderators can review one reported resource; closing the report revok
     (await f.request("GET", "/v1/me", undefined, 101)).statusCode,
     401,
   );
+});
+
+test("Group images follow message visibility, retry and deletion boundaries", async t => {
+  const f = await fixture(t), g = await group(f);
+  const { id } = await upload(f);
+  const path = `/v1/conversations/${g.conversationId}/messages`;
+  const imagePath = `/v1/media/${id}`;
+  const input = {
+    text: "", clientId: crypto.randomUUID(), mediaIds: [id], membershipVersion: g.membershipVersion,
+    keyVersion: g.keyVersion, schemaVersion: 1, encryption: "server-aes-256-gcm",
+  };
+  assert.equal((await f.request("POST", path, input, 202)).statusCode, 400);
+  const sent = await f.ok("POST", path, input, 101, 201);
+  assert.deepEqual(sent.mediaIds, [id]);
+  assert.equal((await f.ok("POST", path, input, 101, 201)).id, sent.id);
+  assert.equal((await f.request("POST", path, { ...input, text: "changed", mediaIds: [] }, 101)).statusCode, 409);
+  assert.equal((await f.request("POST", "/v1/feed", { text: "test", mediaIds: [id] }, 101)).statusCode, 409);
+  assert.equal((await f.request("GET", imagePath, undefined, 202)).statusCode, 200);
+  assert.equal((await f.request("GET", imagePath, undefined, 404)).statusCode, 404);
+  await f.ok("DELETE", `/v1/groups/${g.id}/members/202`, undefined, 101, 204);
+  assert.equal((await f.request("GET", imagePath, undefined, 202)).statusCode, 404);
+  await f.ok("DELETE", `${path}/${sent.id}`, undefined, 101, 204);
+  assert.equal((await f.request("GET", imagePath, undefined, 303)).statusCode, 404);
+  assert.equal(f.db.get("SELECT count(*) AS n FROM message_media").n, 0);
+});
+
+test("Private pasted images require both Direct grants and follow revocation", async t => {
+  const f = await fixture(t);
+  for (const member of [101, 202, 303]) {
+    await f.login(member);
+    await f.ok("PUT", "/v1/capabilities/me", { friendRequests: true, directMessages: true }, member);
+  }
+  await f.ok("POST", "/v1/relationships/confirm", { members: [202] }, 101);
+  await f.ok("POST", "/v1/relationships/confirm", { members: [101] }, 202);
+  const { id } = await upload(f);
+  const path = `/v1/media/${id}`;
+  const input = { clientMessageId: crypto.randomUUID(), createdAt: Date.now(), text: "", mediaIds: [id] };
+  await f.ok("POST", "/v1/direct/202/messages", input, 101, 201);
+  assert.deepEqual((await f.ok("GET", "/v1/direct/inbox", undefined, 202)).items[0].mediaIds, [id]);
+  assert.equal((await f.request("GET", path, undefined, 202)).statusCode, 200);
+  assert.equal((await f.request("GET", path, undefined, 303)).statusCode, 404);
+  await f.ok("DELETE", "/v1/relationships/202", undefined, 101, 204);
+  assert.equal((await f.request("GET", path, undefined, 202)).statusCode, 404);
+  assert.equal(f.db.get("SELECT count(*) AS n FROM message_media").n, 0);
 });

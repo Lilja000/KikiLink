@@ -1,3 +1,4 @@
+import { clipboardImages } from "./message-controls";
 import type { PeoplePickerRequest } from "./people-picker";
 import type { BCAdapter } from "../../bc/adapter";
 import { nativeFriendSnapshotIsFresh } from "../../bc/friend-state";
@@ -94,7 +95,7 @@ export interface GroupChatPanelOptions {
   /** Opens the host's privacy-aware file picker/uploader for a group avatar. */
   onPickGroupAvatar?: (groupId: string, returnFocus: HTMLElement) => void | Promise<void>;
   /** Opens the host's shared image composer with a typed group destination. */
-  onAttachImage?: (groupId: string, returnFocus: HTMLElement) => void | Promise<void>;
+  onAttachImage?: (groupId: string, returnFocus: HTMLElement, file?: File) => void | Promise<void>;
   /** Reuses the host's safe link/image renderer without duplicating remote-load policy here. */
   renderMessageBody?: (message: GroupMessage) => Node | undefined;
   /** Uses the host's privacy-aware group image renderer when available. */
@@ -332,6 +333,13 @@ export class GroupChatPanel {
       "",
       "Attach an image to this group",
     );
+    this.#composer.addEventListener("paste", event => {
+      if (!this.#currentGroupId || !this.options.onAttachImage || this.#attachImageButton.disabled || this.#composer.readOnly) return;
+      const [file] = clipboardImages(event);
+      if (!file) return;
+      event.preventDefault();
+      void this.#attachGroupImage(this.#currentGroupId, this.#composer, file);
+    });
     this.#attachImageButton.title = "Attach image";
     this.#attachImageButton.append(kikiIcon("image"));
     this.#attachImageButton.addEventListener("click", () => void this.#attachImage());
@@ -1919,10 +1927,11 @@ export class GroupChatPanel {
     return this.#attachGroupImage(groupId, this.#attachImageButton);
   }
 
-  async #attachGroupImage(groupId: string, returnFocus: HTMLElement): Promise<void> {
+  async #attachGroupImage(groupId: string, returnFocus: HTMLElement, file?: File): Promise<void> {
     if (!this.options.onAttachImage || !this.service.getGroup(groupId)) return;
     try {
-      await this.options.onAttachImage(groupId, returnFocus);
+      if (file) await this.options.onAttachImage(groupId, returnFocus, file);
+      else await this.options.onAttachImage(groupId, returnFocus);
     } catch (error) {
       this.#report({
         tone: "error",

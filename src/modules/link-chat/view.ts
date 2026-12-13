@@ -229,7 +229,7 @@ import { ProfilePreferences } from "../platform-shell/profile-preferences";
 import { INBOX_STYLES } from "../platform-shell/inbox-styles";
 import { MEDIA_HOST_LABELS, linkedParagraph, messageLink, normalizeImageUrl, parseMessageLinks } from "./media";
 import { parseInlineReplyContext } from "./message-reply";
-import { messageActions, copyMessageText as copyText, shouldSendMessage } from "./message-controls";
+import { clipboardImages, messageActions, copyMessageText as copyText, shouldSendMessage } from "./message-controls";
 import { ReplyComposer, replyPreview } from "./reply-composer";
 import { MentionPicker } from '../../cloud/mention-picker';
 import { MessageInteraction } from "./message-interaction";
@@ -1430,6 +1430,9 @@ export class LinkChatView {
     title: "Player actions",
     ariaLabel: "Open player actions",
   });
+  readonly #directPin = element("button", {
+    type: "button", className: "kl-group-pin-bar kl-direct-pin", title: "Go to pinned message",
+  });
   readonly #messages = element("div", this.#platformUi
     ? { className: "kl-messages", tabIndex: 0, ariaLabel: "Message history" }
     : { className: "kl-messages" });
@@ -2257,10 +2260,8 @@ export class LinkChatView {
     this.presence =
       presence ??
       new LinkPresenceService(adapter, settings, new EventBus(), version);
-    this.#roomBadge = new RoomBlossomBadge(adapter, settings, this.presence, memberNumber =>
-      !this.#cloudAvatarDenied.has(memberNumber) &&
-      (this.#cloud?.client.hasCachedAddonProfile(memberNumber) ?? false),
-    () => this.#mounted && this.#host.isConnected && !this.#host.hidden);
+    this.#roomBadge = new RoomBlossomBadge(adapter, settings, this.presence,
+      () => this.#mounted && this.#host.isConnected && !this.#host.hidden);
     this.#launcherMenu = new LauncherMenu(settings, async () => {
       if (this.#notifications) await this.#notifications.markAllRead();
       else await Promise.all([...(await this.service.listConversations()).filter(c=>!this.#directArchived(c.peerNumber)).map(c=>this.service.markRead(c.peerNumber)), this.#groupChatService?.markAllRead(), this.#cloud?.inbox.markAllRead(), ...(this.#community?.channels ?? []).filter(c=>c.unread).map(c=>this.#community!.readChannel(c.channelId,c.latest,c.recoveryGeneration))]);
@@ -2415,7 +2416,7 @@ export class LinkChatView {
       onKickGroupMember: (groupId, memberNumber) => service.kickMember(groupId, memberNumber),
       onConvertLegacyGroup: (groupId) => service.convertLegacyGroup(groupId),
       onPickGroupAvatar: (groupId, returnFocus) => this.#pickGroupAvatar(groupId, returnFocus),
-      onAttachImage: (groupId) => this.#openImageDialog("group", groupId),
+      onAttachImage: (groupId, _anchor, file) => this.#openImageDialog("group", groupId, file),
       renderMessageBody: (message) =>
         this.#renderRichMessageBody(
           message.content || "Group message without text",
@@ -3121,7 +3122,7 @@ export class LinkChatView {
     const wasTarget = !!this.#directTarget;
     clearTimeout(this.#directHighlight);
     this.#directTarget = messageId ? { peer: memberNumber, id: messageId, cursor: 0, messages: [], status: "Finding message…", busy: true, action: undefined } : undefined;
-    if (messageId || wasTarget) this.#messages.replaceChildren();
+    if (messageId || wasTarget) { this.#messages.replaceChildren(); this.#syncDirectPin(); }
     if (this.#cloud) {
       this.#cloudChatSelected = false;
       this.#chatQueries[this.#chatFilter] = this.#search.value;
@@ -5089,6 +5090,13 @@ export class LinkChatView {
       }
     });
     this.#sendButton.addEventListener("click", () => void this.#send());
+    this.#composer.addEventListener("paste", event => {
+      if (this.#composer.readOnly || this.#composer.disabled || this.#attachImageButton.disabled || this.#imageDialog.open) return;
+      const [file] = clipboardImages(event);
+      if (!file) return;
+      event.preventDefault();
+      this.#openImageDialog("chat", undefined, file);
+    });
     this.#attachImageButton.addEventListener("click", () => this.#openImageDialog());
     this.#attachAudioButton.addEventListener("click", () => {
       const peer = this.#activePeer, name = this.#activeNativeName;
@@ -5144,7 +5152,8 @@ export class LinkChatView {
     this.#typingIndicator.setAttribute("role", "status");
     this.#typingIndicator.setAttribute("aria-live", "polite");
     this.#directArchiveNotice.hidden=true;this.#directArchiveNotice.setAttribute("role","status");
-    this.#chat.append(header, this.#messages, this.#directArchiveNotice, composer);
+    this.#directPin.hidden = true;
+    this.#chat.append(header, this.#directPin, this.#messages, this.#directArchiveNotice, composer);
     this.#renderQuickActions();
     this.#updateCounter();
   }
@@ -9554,6 +9563,7 @@ export class LinkChatView {
   #openImageDialog(
     destination: "chat" | "group" | "gallery" = "chat",
     groupId?: string,
+    file?: File,
   ): void {
     if (this.#imageDialog.open || destination === "chat" && !this.#directSendingEnabled) return;
     if(destination==="chat"&&this.#activePeer!==undefined&&this.#directArchived(this.#activePeer)){this.#toast("Restore this conversation before attaching an image.");return;}
@@ -9597,7 +9607,11 @@ export class LinkChatView {
       this.#setGalleryFileStorage(draft.storage); this.#setImageSourceMode(draft.source);
     }
     if (!this.#imageDialog.open) this.#imageDialog.showModal();
-    (this.#isCloudImage() ? this.#chooseImageFileButton : this.#imageUrlInput).focus();
+    if (file) {
+      this.#setImageSourceMode("file");
+      void this.#prepareLocalImage(file);
+    }
+    (file || this.#isCloudImage() ? this.#chooseImageFileButton : this.#imageUrlInput).focus();
   }
 
   #isCloudImage(): boolean {
@@ -17395,6 +17409,7 @@ export class LinkChatView {
       // History storage can yield after the new header is visible. Do not retain the
       // previous peer's transcript under it or append incoming messages to that transcript.
       this.#messages.replaceChildren();
+      this.#syncDirectPin();
       this.#messageRenderPeer = undefined;
       this.#renderedMessageIds.clear();
     }
@@ -17560,6 +17575,7 @@ export class LinkChatView {
         empty.append(element("h3", { text: this.#directArchived(peerNumber) ? "No messages here" : "Start with a hello" }));
       } else empty.textContent = "No Beeps here yet. Send the first one.";
       this.#messages.replaceChildren(empty);
+      this.#syncDirectPin();
       if (hasOlder) this.#messages.prepend(this.#olderMessagesControl(peerNumber));
       return;
     }
@@ -17795,6 +17811,8 @@ export class LinkChatView {
             if (pinned) message.localPin = true;
             else delete message.localPin;
             syncPin();
+            this.#messageLiveRevision++;
+            this.#syncDirectPin();
             anchor.focus({ preventScroll: true });
           }).catch(() => this.#toast("Could not change this message’s pin.", "error"));
         } },
@@ -17826,7 +17844,11 @@ export class LinkChatView {
     const syncPin = () => {
       const mark = meta.querySelector(".kl-message-local-pin");
       if (!message.localPin) mark?.remove();
-      else if (!mark) meta.prepend(element("span", { className: "kl-message-local-pin", title: "Pinned message", ariaLabel: "Pinned message" }, kikiIcon("pin")));
+      else if (!mark) {
+        const icon = element("span", { className: "kl-message-local-pin", title: "Pinned message", ariaLabel: "Pinned message" }, kikiIcon("pin"));
+        icon.dataset.preview = messagePreview(message.content || "Shared attachments").replace(/\s+/gu, " ").slice(0, 160);
+        meta.prepend(icon);
+      }
     };
     if (message.localEdited) meta.prepend(element("span", { className: "kl-message-edited", text: "Edited", title: "Edited locally" }));
     if (this.#platformUi) syncPin();
@@ -17952,7 +17974,28 @@ export class LinkChatView {
     this.#observeDirectRead();
   }
 
+  #syncDirectPin(): void {
+    if (!this.#platformUi) return;
+    const marks = this.#messages.querySelectorAll<HTMLElement>(".kl-message-local-pin");
+    const mark = marks[marks.length - 1];
+    if (!mark && this.#directPin.hidden) return;
+    this.#directPin.hidden = !mark;
+    if (!mark) {
+      this.#directPin.onclick = null;
+      this.#directPin.replaceChildren();
+      return;
+    }
+    const label = `Pinned message · ${mark.dataset.preview}`;
+    if (this.#directPin.textContent !== label) this.#directPin.replaceChildren(kikiIcon("pin"), element("span", { text: label }));
+    this.#directPin.onclick = () => {
+      const row = mark.closest<HTMLElement>(".kl-message-row");
+      row?.scrollIntoView({ block: "center" });
+      row?.querySelector<HTMLElement>(".kl-message-bubble")?.focus({ preventScroll: true });
+    };
+  }
+
   #syncMessageGrouping(rows: Iterable<HTMLElement> = this.#messages.querySelectorAll<HTMLElement>(".kl-message-row")): void {
+    this.#syncDirectPin();
     for (const row of rows) {
       const grouped = (other: Element | null, later: Element | null): string | undefined => {
         if (!(other instanceof HTMLElement) || other.dataset.day !== row.dataset.day) return undefined;
@@ -20518,6 +20561,7 @@ export class LinkChatView {
     this.#renderedMessageIds.clear();
     this.#reply.load("");
     this.#messages.replaceChildren();
+    this.#syncDirectPin();
     this.#messages.removeAttribute("aria-busy");
     this.#attachImageButton.disabled = true;
     this.#chat.hidden = true;

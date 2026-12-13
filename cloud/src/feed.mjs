@@ -170,6 +170,7 @@ export class Feed {
   attach(actor, postId, mediaIds, spoilerMediaIds = []) {
     for (const asset of mediaIds) {
       this.social.assetFor(actor, asset, "feed");
+      requireThat(!this.db.get("SELECT 1 FROM message_media WHERE asset_id=?", asset), 409, "media_in_use");
       const linked = this.db.get(
         "SELECT post_id FROM feed_media WHERE asset_id=?",
         asset,
@@ -538,7 +539,9 @@ export class Feed {
       );
       requireThat(row);
       author = row.sender;
-      text = this.social.messageView(row).text;
+      const message = this.social.messageView(row);
+      text = message.text;
+      mediaIds = message.mediaIds ?? [];
     }
     // One currently reported resource; never expose surrounding private chat history.
     return { reportId, targetType: type, targetId: id, author, text, mediaIds };

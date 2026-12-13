@@ -13,6 +13,7 @@ export class DirectMessages {
   }
   send(actor, recipient, input) {
     const roomName = input.roomName || undefined;
+    const mediaIds = input.mediaIds ?? [];
     const result = this.db.transaction(() => {
       this.social.visibleActor(actor, recipient);
       const old = this.db.get("SELECT * FROM direct_messages WHERE sender=? AND client_id=?", actor, input.clientMessageId);
@@ -20,7 +21,8 @@ export class DirectMessages {
         requireThat(old.recipient === recipient, 409, "message_id_conflict");
         if (old.payload) {
           const original = this.keys.open(old.payload, `direct:${old.id}`);
-          requireThat(original.text === input.text && original.roomName === roomName && old.sent_at === input.createdAt, 409, "message_id_conflict");
+          requireThat(original.text === input.text && original.roomName === roomName && old.sent_at === input.createdAt &&
+            JSON.stringify(original.mediaIds ?? []) === JSON.stringify(mediaIds), 409, "message_id_conflict");
         }
         return { row: old, created: false };
       }
@@ -30,9 +32,10 @@ export class DirectMessages {
       requireThat(this.db.get("SELECT count(*) AS n FROM direct_messages WHERE sender=? AND state='sent' AND expires_at>?", actor, now).n < 500, 409, "outbox_full");
       requireThat(this.db.get("SELECT count(*) AS n FROM direct_messages WHERE recipient=? AND state='sent' AND expires_at>?", recipient, now).n < 1000, 409, "recipient_inbox_full");
       const id = randomUUID();
-      const payload = this.keys.seal({ text: input.text, ...(roomName ? { roomName } : {}) }, `direct:${id}`);
+      const payload = this.keys.seal({ text: input.text, ...(mediaIds.length ? { mediaIds } : {}), ...(roomName ? { roomName } : {}) }, `direct:${id}`);
       const row = this.db.get(`INSERT INTO direct_messages(id,client_id,sender,recipient,payload,sent_at,stored_at,expires_at)
         VALUES(?,?,?,?,?,?,?,?) RETURNING *`, id, input.clientMessageId, actor, recipient, payload, input.createdAt, now, now + 30 * DAY);
+      this.social.attachMessageImages(actor, mediaIds, null, id);
       return { row, created: true };
     });
     if (result.created) this.changed("direct", actor, undefined, [actor, recipient]);

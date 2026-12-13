@@ -163,6 +163,8 @@ export const SETTINGS_CONTENT_STYLES = `
 .kl-settings-privacy-fields .kl-profile-privacy-toggle strong { font-weight: 550; }
 .kl-settings-privacy-fields .kl-profile-privacy-audiences { gap: 12px; }
 .kl-settings-privacy-fields .kl-profile-privacy-audience { font-weight: 550; }
+.kl-settings-privacy-fields .kl-profile-privacy-audience button.kl-select { display:flex; align-items:center; justify-content:space-between; text-align:start; padding-inline-end:7px; }
+.kl-settings-privacy-fields .kl-profile-privacy-audience button.kl-select::after { content:""; width:5px; height:5px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .kl-settings-privacy-fields .kl-profile-privacy-audience .kl-select { width: 100%; max-width: 100%; min-height: 36px; }
 .kl-settings-privacy-fields > [role="status"] { margin: 0; }
 .kl-settings-privacy-fields > [role="status"]:empty { display: none; }
