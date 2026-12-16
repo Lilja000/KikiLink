@@ -10,7 +10,7 @@ export const DISCOVER_STYLES = `
 }
 .kl-discover-heading { margin-bottom: 16px; gap: 12px; }
 .kl-discover-heading-actions { gap: 12px; }
-.kl-discover-heading h1 { flex: 1; min-width: 0; margin: 0; font-size: var(--kl-type-xl, 20px); line-height: 1.3; letter-spacing: -.3px; }
+.kl-discover-heading h1 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--kl-type-xl, 20px); line-height: 1.3; letter-spacing: -.3px; }
 .kl-discover-heading-actions .kl-text-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px;
   min-height: var(--kl-explore-control, 36px); border-radius: var(--kl-explore-radius, 8px);
@@ -127,6 +127,7 @@ export const DISCOVER_STYLES = `
   .kl-discover-event .kl-ev-badge { grid-column: 2; grid-row: 2; justify-self: start; white-space: normal; }
   .kl-discover-event .kl-ev-row-end > svg { grid-column: 3; grid-row: 1 / 3; }
   .kl-discover-note { flex-wrap: wrap; }
+  .kl-discover-note > p { flex-basis: 12em; }
   .kl-discover-note > .kl-text-button { margin-left: 27px; }
 }
 @container kl-panel (max-width: 900px) {

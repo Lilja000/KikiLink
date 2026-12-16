@@ -65,7 +65,13 @@ export const PROFILE_STYLES = `
 }
 
 /* The shared profile sheet sits over the current workspace. */
-.kl-addon-profile-dialog[open] { position:fixed;inset:0;margin:auto;display:flex;flex-direction:column;width:680px;max-width:calc(100vw - 32px);max-height:min(760px,calc(100dvh - 32px));min-height:0;overflow:hidden;border:1px solid var(--kl-border-strong);border-radius:12px;background:var(--kl-surface);box-shadow:0 20px 64px #0009;font-size:12px;line-height:1.5;container:kl-profile-sheet / inline-size; }
+.kl-addon-profile-dialog[open] {
+  position:fixed;inset:0;margin:auto;display:flex;flex-direction:column;
+  width:calc(680px + 30 * var(--kl-type-offset));max-width:calc(100vw - 32px);
+  max-height:calc(100dvh - 32px);min-height:0;overflow:hidden;
+  border:1px solid var(--kl-border-strong);border-radius:12px;background:var(--kl-sheet-background);box-shadow:0 20px 64px #0009;
+  font-size:var(--kl-type-body);line-height:1.5;container:kl-profile-sheet / inline-size;
+}
 .kl-addon-profile-dialog::backdrop { background:#0009; }
 .kl-addon-profile-dialog .kl-addon-profile-dialog-header { position:absolute;top:8px;inset-inline-end:10px;z-index:8;padding:0;border:0;background:transparent; }
 .kl-addon-profile-dialog-header > button { width:36px;height:36px;min-height:36px;padding:0;border-radius:8px;border:1px solid var(--kl-border-strong);background:var(--kl-panel-bg);color:var(--kl-muted); }
@@ -112,7 +118,16 @@ export const PROFILE_STYLES = `
 .kl-profile-options>summary { list-style:none;cursor:pointer;display:grid;place-items:center;min-width:34px;min-height:34px;border-radius:6px; }
 .kl-profile-options>summary::-webkit-details-marker { display:none; }
 .kl-profile-options-menu { position:absolute;right:0;top:100%;z-index:7;display:grid;gap:4px;min-width:180px;padding:8px;border:1px solid var(--kl-border);border-radius:8px;background:var(--kl-panel-bg);box-shadow:0 10px 28px #0008; }
-.kl-addon-profile-actions .kl-profile-options-menu { width:230px;max-width:calc(100vw - 32px);min-width:0;padding:4px;gap:0;border-color:var(--kl-border-strong);background:var(--kl-surface); }
+.kl-addon-profile-actions .kl-profile-options-menu {
+  top:calc(100% + 6px);max-width:calc(100cqw - 32px);min-width:0;
+  max-height:var(--kl-profile-menu-height,60dvh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  grid-auto-rows:max-content;overflow-wrap:anywhere;padding:4px;gap:0;border-color:var(--kl-border-strong);background:var(--kl-surface);
+}
+.kl-addon-profile-actions .kl-profile-options[data-open-above] > .kl-profile-options-menu {
+  top:auto;bottom:calc(100% + 6px);
+  /* Keep the floating close control reachable above a long menu. */
+  max-height:max(88px,calc(var(--kl-profile-menu-height,60dvh) - 48px));
+}
 .kl-dialog.kl-content-dialog.kl-local-restriction-dialog { position:fixed;margin:auto;width:540px;height:max-content;min-height:223px;padding:0;border-radius:10px; }
 .kl-local-restriction-dialog .kl-dialog-title::before { content:"KIKILINK";display:block;color:var(--kl-muted);font-size:9px;letter-spacing:.1em; }
 .kl-local-restriction-dialog .kl-dialog-body { display:flex;flex:1;padding:0; }
@@ -180,7 +195,7 @@ export const PROFILE_STYLES = `
 .kl-profile-appearance-workspace { display:grid;grid-template-columns:minmax(0,.86fr) minmax(0,1.2fr);gap:16px;align-items:start;min-width:0;font-size:var(--kl-type-body);line-height:1.5; }
 .kl-profile-preview-column,.kl-profile-appearance-sections { min-width:0; }
 .kl-profile-preview-column { position:sticky;top:0; }
-.kl-profile-preview-heading { display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;margin-bottom:8px; }
+.kl-profile-preview-heading { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-height:32px;margin-bottom:8px; }
 .kl-profile-preview-heading > span { display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600; }
 .kl-profile-preview-heading > span > .kl-icon { width:14px;height:14px;color:var(--kl-gold); }
 .kl-profile-preview-heading > .kl-profile-preview-toggle { display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:30px;height:30px;padding:4px 8px;border-radius:8px;font-size:10px;font-weight:550;color:var(--kl-muted);white-space:nowrap; }
@@ -393,6 +408,24 @@ export const PROFILE_STYLES = `
 /* Prototype17: the owner page uses the final 72px banner and separate
    hero/tabs/overview surfaces; visitors use the 120px overlay variant above. */
 .kl-profile-summary { min-width:0; }
+/* Custom colours belong to the banner and summary. The reading area is drawn
+   on the viewer's theme, including when a dark card is opened in light mode. */
+.kl-addon-profile-card > .kl-profile-summary {
+  --kl-text:var(--kl-profile-text);
+  --kl-muted:var(--kl-profile-muted);
+  --kl-surface:var(--kl-profile-bg);
+  --kl-surface-2:var(--kl-profile-panel);
+  --kl-surface-hover:var(--kl-profile-panel-strong);
+  --kl-border:var(--kl-profile-border);
+  --kl-border-strong:var(--kl-profile-border-strong);
+}
+.kl-addon-profile-card > .kl-platform-profile-sections {
+  --kl-profile-text:var(--kl-text);
+  --kl-profile-muted:var(--kl-muted);
+  --kl-profile-border:var(--kl-border);
+  --kl-profile-highlight:var(--kl-gold);
+  color:var(--kl-text);
+}
 @media not (forced-colors:active) {
   .kl-addon-profile-card[data-custom-gradient="true"] .kl-profile-summary {
     /* Use one gradient across the banner and details, with a scrim behind text. */
@@ -509,8 +542,8 @@ export const PROFILE_STYLES = `
 @media (max-width:620px) {
   .kl-profile-language-options { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .kl-profile-language-options label { min-height:36px; }
-  .kl-presence-dialog :is(.kl-profile-display-name,.kl-username-field,.kl-profile-tags-field) .kl-search { height:40px;min-height:40px;font-size:16px; }
-  .kl-profile-about-field .kl-profile-bio-input { font-size:16px; }
+  .kl-presence-dialog :is(.kl-profile-display-name,.kl-username-field,.kl-profile-tags-field) .kl-search { height:40px;min-height:40px;font-size:max(16px,var(--kl-type-body)); }
+  .kl-profile-about-field .kl-profile-bio-input { font-size:max(16px,var(--kl-type-body)); }
 }
 .kl-presence-dialog .kl-platform-profile-section .kl-profile-avatar-field { display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:16px; }
 .kl-profile-choice-grid { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;min-width:0; }
@@ -662,7 +695,7 @@ export const PROFILE_STYLES = `
 .kl-profile-privacy-inline .kl-profile-privacy-toggle small { margin-top:3px;font-size:10px;line-height:1.5; }
 .kl-profile-privacy-inline .kl-profile-privacy-toggle input { width:16px;height:16px;flex:0 0 16px;margin:0; }
 @media(max-width:700px), (max-width:900px) and (max-height:500px) {
-  .kl-profile-privacy-inline .kl-profile-privacy-audience .kl-select { height:40px;min-height:40px;padding:6px 10px;font-size:16px; }
+  .kl-profile-privacy-inline .kl-profile-privacy-audience .kl-select { height:40px;min-height:40px;padding:6px 10px;font-size:max(16px,var(--kl-type-body)); }
 }
 @media(max-width:700px) {
   .kl-profile-privacy-audiences { grid-template-columns:minmax(0,1fr); }
@@ -797,7 +830,6 @@ export const PROFILE_STYLES = `
 .kl-addon-profile-dialog .kl-addon-profile-actions .kl-friend-action,
 .kl-addon-profile-dialog .kl-addon-profile-actions .kl-relationship-controls > .kl-social-menu > summary { min-height:34px;height:34px; }
 .kl-addon-profile-dialog .kl-addon-profile-copy { margin-inline-start:auto; }
-.kl-addon-profile-dialog [data-profile-owner="true"] .kl-addon-profile-copy { margin-inline-start:0; }
 .kl-addon-profile-dialog .kl-addon-profile-actions > .kl-profile-options { margin-inline-start:0; }
 .kl-addon-profile-dialog .kl-addon-profile-copy,
 .kl-addon-profile-dialog .kl-addon-profile-actions > .kl-profile-options > summary { width:34px;min-width:34px;height:34px;min-height:34px;padding:0;border-radius:8px; }
@@ -819,7 +851,7 @@ export const PROFILE_STYLES = `
   min-height:max(0px,calc(100cqh - var(--kl-profile-tab-offset,100cqh)));
   transition-property:none;
 }
-.kl-addon-profile-dialog .kl-addon-profile-card .kl-platform-profile-tabs { position:sticky;top:0;z-index:4;flex-wrap:nowrap;gap:16px;overflow-x:auto;scrollbar-width:none;background:var(--kl-surface); }
+.kl-addon-profile-dialog .kl-addon-profile-card .kl-platform-profile-tabs { position:sticky;top:0;z-index:4;flex-wrap:nowrap;gap:16px;overflow-x:auto;scrollbar-width:none;background:var(--kl-sheet-background); }
 .kl-addon-profile-dialog .kl-addon-profile-card .kl-platform-profile-tabs > button { flex:none;position:relative;height:38px;min-height:auto;padding:0 2px 10px;border:0;font-weight:500;line-height:1.5; }
 .kl-addon-profile-dialog .kl-addon-profile-card .kl-platform-profile-tabs > button[aria-selected="true"]::after { content:"";position:absolute;inset:auto 0 0;height:2px;border-radius:2px;background:var(--kl-accent); }
 .kl-addon-profile-dialog .kl-profile-overview { align-items:stretch; }
@@ -840,8 +872,7 @@ export const PROFILE_STYLES = `
   .kl-addon-profile-dialog :is(.kl-addon-profile-avatar-shell,.kl-addon-profile-avatar) { width:56px;height:56px; }
   .kl-addon-profile-dialog .kl-addon-profile-avatar { font-size:20px; }
   .kl-addon-profile-dialog .kl-addon-profile-status-control { min-height:36px;flex-wrap:wrap;gap:4px 6px; }
-  .kl-addon-profile-dialog .kl-addon-profile-actions { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 34px 34px;gap:6px; }
-  .kl-addon-profile-dialog [data-profile-owner="true"] .kl-addon-profile-actions { grid-template-columns:minmax(0,1fr) 34px 34px; }
+  .kl-addon-profile-dialog .kl-addon-profile-actions { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px; }
   .kl-addon-profile-dialog .kl-addon-profile-actions :is(.kl-addon-profile-action,.kl-friend-action,.kl-addon-profile-copy),
   .kl-addon-profile-dialog .kl-addon-profile-actions :is(.kl-profile-options,.kl-social-menu) > summary { height:40px;min-height:40px; }
   .kl-addon-profile-dialog .kl-addon-profile-actions > .kl-addon-profile-action { grid-column:auto;width:100%;margin-inline-end:0;padding-inline:6px; }
@@ -855,6 +886,36 @@ export const PROFILE_STYLES = `
   .kl-addon-profile-dialog .kl-profile-location { padding-inline-end:16px!important; }
   .kl-addon-profile-dialog .kl-profile-location > .kl-profile-location-refresh { width:16px;min-width:16px; }
   .kl-addon-profile-dialog .kl-profile-location > .kl-profile-location-refresh .kl-icon { width:10px;height:10px; }
+}
+/* Allow longer labels to use the available width instead of shrinking the type. */
+:host([data-text-scale$="large"]) .kl-profile-appearance-sections > .kl-platform-profile-tabs {
+  display:flex;flex-wrap:wrap;
+}
+:host([data-text-scale$="large"]) .kl-profile-appearance-sections > .kl-platform-profile-tabs > button {
+  flex:1 0 auto;min-width:5em;height:auto;padding:6px;line-height:1.35;
+}
+:host([data-text-scale$="large"]) .kl-profile-avatar-choices { grid-template-columns:repeat(auto-fit,minmax(calc(5 * var(--kl-type-xs)),1fr)); }
+:host([data-text-scale$="large"]) .kl-profile-section-heading { flex-wrap:wrap; }
+:host([data-text-scale$="large"]) .kl-profile-section-heading h3 { overflow-wrap:anywhere; }
+:host([data-text-scale$="large"]) .kl-addon-profile-facts .kl-addon-profile-fact strong[title] { white-space:normal;overflow-wrap:anywhere; }
+@container kl-profile-sheet (width <= 540px) {
+  :host([data-text-scale$="large"]) .kl-addon-profile-dialog .kl-addon-profile-facts {
+    grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;padding-block:6px;
+  }
+  :host([data-text-scale$="large"]) .kl-addon-profile-dialog .kl-addon-profile-fact { padding:5px 0;align-content:start; }
+  :host([data-text-scale$="large"]) .kl-addon-profile-dialog .kl-profile-location { grid-column:1 / -1;padding-inline-end:36px!important; }
+  :host([data-text-scale$="large"]) .kl-addon-profile-dialog .kl-profile-location > .kl-profile-location-refresh { width:34px; }
+}
+@container kl-panel (width <= 460px) {
+  :host([data-text-scale$="large"]) .kl-presence-dialog .kl-dialog-actions {
+    display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+  }
+  :host([data-text-scale$="large"]) .kl-presence-dialog .kl-dialog-action-spacer { display:none; }
+  :host([data-text-scale$="large"]) .kl-presence-dialog .kl-profile-save-hint { max-width:none;text-align:center; }
+}
+@container kl-panel (width <= 365px) {
+  :host([data-text-scale$="large"]) .kl-presence-dialog .kl-profile-save-hint { grid-column:1/-1;grid-row:1; }
+  :host([data-text-scale$="large"]) .kl-presence-dialog .kl-dialog-actions > button:last-child { grid-column:3; }
 }
 @media (max-height:600px) {
   .kl-addon-profile-dialog .kl-addon-profile-card { --kl-profile-banner-height:clamp(60px,14dvh,84px); }

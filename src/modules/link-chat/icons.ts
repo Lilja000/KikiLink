@@ -19,6 +19,8 @@ export type KikiLinkIconName =
   | "check"
   | "chevron-down"
   | "close"
+  | "maximize"
+  | "restore"
   | "copy"
   | "edit"
   | "external"
@@ -158,6 +160,11 @@ const ICONS: Record<KikiLinkIconName, readonly Shape[]> = {
   close: [
     ["line", { x1: "5.5", y1: "5.5", x2: "18.5", y2: "18.5" }],
     ["line", { x1: "18.5", y1: "5.5", x2: "5.5", y2: "18.5" }],
+  ],
+  maximize: [["rect", { x: "4.5", y: "4.5", width: "15", height: "15", rx: "2" }]],
+  restore: [
+    ["rect", { x: "4", y: "8", width: "12", height: "12", rx: "2" }],
+    ["path", { d: "M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2" }],
   ],
   copy: [
     ["rect", { x: "8", y: "7.5", width: "11.5", height: "12", rx: "2.2" }],

@@ -1,5 +1,6 @@
 import { element } from "../../utils/dom";
 import { kikiIcon } from "../link-chat/icons";
+import { revealHorizontalTab } from "./detail-section-navigation";
 import { PLATFORM_AREAS, PLATFORM_DESTINATIONS, platformAreaHidden, platformDestination, visiblePlatformDestinations, type PlatformArea, type PlatformNavigationState, type PlatformRoute } from "./navigation";
 
 /** Navigation only: all content and writes remain owned by the existing addon services. */
@@ -68,6 +69,7 @@ export class PlatformShell {
     });
     // Unread badges arrive after mount and change item widths without resizing the strip.
     this.#resizeObserver = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => this.#revealActive());
+    this.#resizeObserver?.observe(this.primary);
     this.#resizeObserver?.observe(this.#links);
     for (const button of this.#routeButtons.values()) this.#resizeObserver?.observe(button);
   }
@@ -120,6 +122,8 @@ export class PlatformShell {
 
   #revealActive(): void {
     if (this.#destroyed) return;
+    const area = this.#primaryButtons.get(platformDestination(this.#state.route).area);
+    if (area) revealHorizontalTab(area, this.primary, 4);
     const links = this.#workshopNavigation && !this.#workshopNavigation.hidden ? this.#workshopNavigation : this.#links;
     const active = links === this.#workshopNavigation ? links.querySelector<HTMLElement>('[aria-current="page"]') : this.#routeButtons.get(this.#activeSection);
     if (active && links.scrollWidth > links.clientWidth && links.clientWidth > 0) {

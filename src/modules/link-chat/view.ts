@@ -195,7 +195,7 @@ import {
   NOTIFICATION_SOUND_LABELS,
   NotificationSoundService,
 } from "../link-reactions/notification-sounds";
-import { LINK_CHAT_STYLES } from "./styles";
+import { LINK_CHAT_STYLES, withTextScale } from "./styles";
 import { PlatformShell } from "../platform-shell/shell";
 import { hideablePlatformArea, platformAreaHidden, platformDestination, routeForWorkspace, PLATFORM_AREAS, PLATFORM_DESTINATIONS, visiblePlatformDestinations, type PlatformArea, type PlatformRoute } from "../platform-shell/navigation";
 import { PLATFORM_SHELL_STYLES } from "../platform-shell/styles";
@@ -1107,10 +1107,10 @@ export class LinkChatView {
         if (selected && (this.#chatFilter === "unread" || this.#chatFilter === "archived")) this.#showWorkspace("chat");
         this.#panel.dataset.mobileView = selected ? "chat" : "list";
         this.#syncPlatformNavigation();
-        if (returnGroup && this.#isMobileLayout()) this.#focusConversationRow({ group: returnGroup });
+        if (returnGroup && this.#isSinglePaneChat()) this.#focusConversationRow({ group: returnGroup });
       },
       canReadGroup: () => !this.#panel.hidden && this.#workspaceView === "chat" && (this.#chatFilter === "groups" || this.#cloudChatSelected) &&
-        (!this.#isMobileLayout() || this.#panel.dataset.mobileView === "chat"),
+        (!this.#isSinglePaneChat() || this.#panel.dataset.mobileView === "chat"),
       mutedGroupMessage: id => this.#notifications?.observeMutedGroupMessage(id),
       groupIncoming: (group, message) => {
         if (this.#notifications) {
@@ -1932,6 +1932,7 @@ export class LinkChatView {
     className: "kl-dialog kl-addon-profile-dialog",
   });
   readonly #addonProfileBody = element("div", { className: "kl-addon-profile-body" });
+  #releaseProfileMenuFit: (() => void) | undefined;
   readonly #ownProfilePage = element("section", { className: "kl-own-profile-page", ariaLabel: "My profile" });
   readonly #ownProfilePlaceholder = element("p", { className: "kl-addon-profile-loading", text: "Loading your profile…" });
   #profileInPage = false;
@@ -2515,13 +2516,14 @@ export class LinkChatView {
     this.#releaseKeyboardBoundary = containKikiLinkKeyboard(this.#shadow);
 
     const style = document.createElement("style");
-    style.textContent = LINK_CHAT_STYLES + MESSAGE_AUDIO_STYLES + (this.#cloud ? CLOUD_STYLES : "") + (this.#platformUi
+    const styles = LINK_CHAT_STYLES + MESSAGE_AUDIO_STYLES + (this.#cloud ? CLOUD_STYLES : "") + (this.#platformUi
       ? PLATFORM_SHELL_STYLES + MATCHING_STYLES + MATCHES_SWIPE_STYLES + DISCOVER_STYLES + BROWSE_STYLES + ALBUMS_STYLES + SPACES_STYLES + EVENTS_STYLES + FEED_UPCOMING_STYLES + COMMUNITIES_STYLES
         + INBOX_STYLES + AUDIO_STYLES + PEOPLE_STYLES + PROFILE_STYLES + SETTINGS_STYLES + SETTINGS_CONTENT_STYLES + MODERATION_STYLES
         + REPORT_STYLES + ROOM_STYLES + PLAYERS_STYLES + ACTIVITIES_STYLES + MUSIC_STYLES + GALLERY_STYLES
-      : "");
-    if (this.#platformUi) style.textContent += CHAT_PAGE_STYLES;
-    style.textContent += INTERACTION_STYLES + SCOPE_FILTER_STYLES + TOOLBAR_SELECT_STYLES + APPLIED_FILTER_STYLES + SECTION_LINK_STYLES + ACTION_MENU_STYLES + OVERFLOW_CONTROL_STYLES + DIALOG_CLOSE_CONTROL_STYLES + DIALOG_ACTION_STYLES + PAGE_ACTION_STYLES;
+        + CHAT_PAGE_STYLES
+      : "")
+      + INTERACTION_STYLES + SCOPE_FILTER_STYLES + TOOLBAR_SELECT_STYLES + APPLIED_FILTER_STYLES + SECTION_LINK_STYLES + ACTION_MENU_STYLES + OVERFLOW_CONTROL_STYLES + DIALOG_CLOSE_CONTROL_STYLES + DIALOG_ACTION_STYLES + PAGE_ACTION_STYLES;
+    style.textContent = withTextScale(styles);
     this.#applyTheme(this.settings.get());
     this.#buildLauncher();
     this.#buildPanel();
@@ -2832,7 +2834,7 @@ export class LinkChatView {
     return (
       !this.#directTarget &&
       document.visibilityState !== "hidden" &&
-      (!this.#isMobileLayout() || this.#panel.dataset.mobileView === "chat") &&
+      (!this.#isSinglePaneChat() || this.#panel.dataset.mobileView === "chat") &&
       this.#messages.scrollHeight - this.#messages.scrollTop - this.#messages.clientHeight < 96 &&
       !this.#panel.hidden &&
       this.#workspaceView === "chat" &&
@@ -3330,10 +3332,27 @@ export class LinkChatView {
       this.#identityMenu.addEventListener("keydown", event => {
         if (event.key === "ArrowDown") { event.preventDefault(); event.stopPropagation(); this.#openIdentityMenu(); }
       });
+      const maximize = element("button", { className: "kl-icon-button", type: "button" });
+      const setMaximized = (expanded: boolean): void => {
+        this.#panel.dataset.maximized = String(expanded);
+        const label = expanded ? "Restore window" : "Maximize window";
+        maximize.title = label;
+        maximize.setAttribute("aria-label", label);
+        maximize.replaceChildren(kikiIcon(expanded ? "restore" : "maximize"));
+        if (expanded) dragSpace.removeAttribute("aria-label");
+        else dragSpace.setAttribute("aria-label", "Drag to move KikiLink");
+      };
+      setMaximized(false);
+      maximize.addEventListener("click", () => {
+        this.#panelDrag = undefined;
+        this.#panel.dataset.dragging = "false";
+        setMaximized(this.#panel.dataset.maximized !== "true");
+        this.#positionPanel();
+      });
       topbar.replaceChildren(element("div", { className: "kl-topbar-identity" }, this.#identityAvatar,
         element("div", { className: "kl-identity-copy" },
           element("div", { className: "kl-identity-line" }, this.#identityName, this.#localClock), this.#presenceTrigger)),
-        dragSpace, element("div", { className: "kl-topbar-actions" }, this.#identityMenu, this.#finderTrigger, this.#mailbox?.button, close));
+        dragSpace, element("div", { className: "kl-topbar-actions" }, this.#identityMenu, this.#finderTrigger, this.#mailbox?.button, maximize, close));
     }
     topbar.addEventListener("pointerdown", (event) => this.#startPanelDrag(event));
     topbar.addEventListener("pointermove", (event) => this.#movePanel(event));
@@ -4931,7 +4950,7 @@ export class LinkChatView {
     for (const filter of this.#shadow.querySelectorAll<HTMLButtonElement>("[data-chat-filter]"))
       filter.setAttribute("aria-pressed", String(filter.dataset.chatFilter === this.#chatFilter));
     if (view === "chat" && this.#groupChatPanel?.activeGroupId &&
-      (!this.#isMobileLayout() || this.#panel.dataset.mobileView === "chat")) {
+      (!this.#isSinglePaneChat() || this.#panel.dataset.mobileView === "chat")) {
       void this.#groupChatPanel.markVisibleActiveRead();
     }
     if (view === "chat" && !cloudGroups && this.#activePeer === undefined && !this.#groupChatPanel?.activeGroupId) {
@@ -7706,6 +7725,8 @@ export class LinkChatView {
   }
 
   #clearAddonProfileState(restoreFocus = false): void {
+    this.#releaseProfileMenuFit?.();
+    this.#releaseProfileMenuFit = undefined;
     this.#directoryProfileAccess = undefined;
     this.#profileAlbums?.setVisible(false);
     this.#profileMatchingSignal?.setVisible(false);
@@ -7903,7 +7924,7 @@ export class LinkChatView {
       if (this.#platformUi) fitPanelDialog(this.#addonProfileDialog, {
         layout: (width, height) => width <= 700 || (width <= 900 && height <= 500)
           ? { marginX: 8, marginY: 8 }
-          : { marginX: 16, marginY: 16, maxHeight: 760 },
+          : { marginX: 16, marginY: 16, maxHeight: this.#host.dataset.textScale === "normal" ? 760 : height },
       });
     }
 
@@ -8454,24 +8475,34 @@ export class LinkChatView {
       shareAction?.prepend(kikiIcon("copy"));
       const copyId = element("button", { type: "button", text: "Copy member ID", onClick: () => void this.#copyRosterMemberNumber(member) });
       copyId.prepend(kikiIcon("copy"));
+      const more = profileOptions("Profile options", menuHeading, ...(shareAction ? [shareAction] : []));
+      const summary = more.querySelector("summary")!;
+      const menu = more.querySelector<HTMLElement>(".kl-profile-options-menu")!;
+      this.#releaseProfileMenuFit?.();
+      this.#releaseProfileMenuFit = undefined;
+      more.addEventListener("toggle", () => {
+        if (!more.isConnected) return;
+        this.#releaseProfileMenuFit?.();
+        this.#releaseProfileMenuFit = more.open && this.#addonProfileBody.clientHeight > 0
+          ? trackMenuPlacement(more, summary, menu, this.#addonProfileBody, "--kl-profile-menu-height")
+          : undefined;
+      });
       if (ownProfile) {
         const primary = edit('Edit profile', 'about');
         primary.className = 'kl-text-button kl-text-button--primary kl-addon-profile-action kl-addon-profile-action--primary';
         primary.prepend(kikiIcon("edit"));
         const editAbout = edit("Edit profile", "about"), privacy = edit("Profile privacy", "privacy"), appearance = edit("Appearance", "appearance");
         editAbout.prepend(kikiIcon("edit")); privacy.prepend(kikiIcon("lock")); appearance.prepend(kikiIcon("appearance"));
-        actions.append(primary, copy, profileOptions("Profile options", menuHeading, ...(shareAction ? [shareAction] : []), editAbout, privacy, appearance, copyId));
+        menu.append(editAbout, privacy, appearance, copyId);
+        actions.append(primary, copy, more);
       }
       else {
         message.className = "kl-text-button kl-addon-profile-action";
         message.prepend(kikiIcon("chat"));
         actions.append(this.#friendControls(target.memberNumber, false, Boolean(this.#directoryProfileAccess)));
         if (!this.#directoryProfileAccess) actions.append(message);
-        actions.append(copy);
-        const more = element("details", { className: "kl-profile-options" });
-        const summary = element("summary", { ariaLabel: "Profile options", title: "Profile options" }, kikiIcon("more"));
-        more.addEventListener("keydown", event => { if (event.key === "Escape" && more.open) { event.preventDefault(); event.stopPropagation(); more.open = false; summary.focus(); } });
-        const menu = element("div", { className: "kl-profile-options-menu" }, menuHeading, shareAction, copyId);
+        actions.append(copy, more);
+        menu.append(copyId);
         if (this.#directoryProfileAccess) menu.append(favorite);
         else menu.append(whisper, nativeProfile, favorite, note);
         if (this.adapter.localGhosts) {
@@ -8504,7 +8535,6 @@ export class LinkChatView {
           }
         }
         if (cloudProfile && !cloudProfile.isDefault && this.#cloud) menu.append(...this.#cloud.profileActions(target.memberNumber, card));
-        more.append(summary, menu); actions.append(more);
       }
       const section = (title: string, content: HTMLElement[], control?: HTMLElement): HTMLElement => element("section", { className: "kl-profile-overview-section" },
         element("header", { className: "kl-profile-section-heading" }, element("h3", { text: title }), control), ...content);
@@ -17421,7 +17451,7 @@ export class LinkChatView {
     this.#empty.hidden = true;
     this.#chat.hidden = false;
     // Opening from the one-pane list starts in reading mode; an explicit compose action can still focus the editor.
-    const readingFromList = existingIntent === undefined && this.#isMobileLayout();
+    const readingFromList = existingIntent === undefined && this.#isSinglePaneChat();
     if (readingFromList && (!this.#shadow.activeElement || this.#shadow.activeElement === originalFocus))
       this.#backButton.focus({ preventScroll: true });
     this.#chatAvatar.dataset.memberNumber = peerNumber.toString();
@@ -21104,6 +21134,7 @@ export class LinkChatView {
   // Match the outer panel's viewport rule. Navigation has its own
   // container breakpoint, so a tablet can use both panes in an inset panel.
   #isInsetPanel(): boolean {
+    if (this.#panel.dataset.maximized === "true") return true;
     return this.#platformUi
       ? window.innerWidth <= 900 || window.innerHeight <= 500
       : this.#isMobileLayout();
@@ -21116,6 +21147,14 @@ export class LinkChatView {
       return width <= 700 || (width <= 900 && height <= 500);
     }
     return window.innerWidth <= 720;
+  }
+
+  // A tablet can fit the navigation rail but not two large-text chat panes.
+  #isSinglePaneChat(): boolean {
+    if (this.#platformUi && this.#host.dataset.textScale !== "normal") {
+      return (this.#panel.clientWidth || window.innerWidth) <= 900;
+    }
+    return this.#isMobileLayout();
   }
 
   #showConversationList(): void {

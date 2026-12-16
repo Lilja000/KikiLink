@@ -7,6 +7,15 @@ import { DATE_SEPARATOR_STYLES } from "./date-separators";
 import { TEXT_FORMAT_STYLES } from "./text-format";
 import { MENTION_PICKER_STYLES } from '../../cloud/mention-picker';
 
+// Normalize fixed type in the bundled styles once at mount. Only match the size
+// in font declarations, leaving line heights, icon geometry and type tokens alone.
+export function withTextScale(css: string): string {
+  return css.replace(
+    /([;{]\s*(?:font-size\s*:\s*|font\s*:\s*(?:\d{3}\s+)?))([89]|1\d|2[0-4])px\b/gu,
+    "$1calc($2px + var(--kl-type-offset))",
+  );
+}
+
 export const LINK_CHAT_STYLES = `
 ${MENTION_PICKER_STYLES}
 ${TEXT_FORMAT_STYLES}
@@ -18,17 +27,19 @@ ${DATE_SEPARATOR_STYLES}
   --kl-accent: #d71932;
   --kl-accent-strong: #f13749;
   --kl-accent-foreground: #fff8ee;
-  --kl-type-xxs: 9px;
-  --kl-type-xs: 10px;
-  --kl-type-sm: 11px;
-  --kl-type-body: 12px;
-  --kl-type-md: 14px;
-  --kl-type-lg: 17px;
-  --kl-type-xl: 20px;
+  --kl-type-offset: 0px;
+  --kl-type-xxs: calc(9px + var(--kl-type-offset));
+  --kl-type-xs: calc(10px + var(--kl-type-offset));
+  --kl-type-sm: calc(11px + var(--kl-type-offset));
+  --kl-type-body: calc(12px + var(--kl-type-offset));
+  --kl-type-md: calc(14px + var(--kl-type-offset));
+  --kl-type-lg: calc(17px + var(--kl-type-offset));
+  --kl-type-xl: calc(20px + var(--kl-type-offset));
   --kl-gold: #d6a24b;
   --kl-bg: #070708;
   --kl-panel-bg: rgba(8, 8, 9, 0.985);
   --kl-surface: #111113;
+  --kl-sheet-background: linear-gradient(var(--kl-surface), var(--kl-surface)), var(--kl-bg);
   --kl-surface-2: #19191c;
   --kl-surface-hover: #252427;
   --kl-input-bg: #101012;
@@ -49,30 +60,16 @@ ${DATE_SEPARATOR_STYLES}
   color: var(--kl-text);
   color-scheme: dark;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 14px;
+  font-size: var(--kl-type-md);
   line-height: 1.4;
 }
 
 :host([data-text-scale="large"]) {
-  --kl-type-xxs: 10px;
-  --kl-type-xs: 11px;
-  --kl-type-sm: 12px;
-  --kl-type-body: 13px;
-  --kl-type-md: 15px;
-  --kl-type-lg: 19px;
-  --kl-type-xl: 22px;
-  font-size: 15px;
+  --kl-type-offset: 3px;
 }
 
 :host([data-text-scale="extra-large"]) {
-  --kl-type-xxs: 11px;
-  --kl-type-xs: 12px;
-  --kl-type-sm: 13px;
-  --kl-type-body: 14px;
-  --kl-type-md: 16px;
-  --kl-type-lg: 20px;
-  --kl-type-xl: 24px;
-  font-size: 16px;
+  --kl-type-offset: 6px;
 }
 
 :host([data-theme="light"]) {
@@ -133,6 +130,7 @@ ${DATE_SEPARATOR_STYLES}
   }
 }
 
+:host([data-text-scale$="large"]) { --kl-meta: var(--kl-muted); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
