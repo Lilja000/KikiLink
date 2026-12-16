@@ -50,16 +50,21 @@ export function bindReactionTrigger(trigger: HTMLElement, open: () => HTMLElemen
     event.preventDefault();
     event.stopPropagation();
     if (trigger.getAttribute("aria-disabled") === "true") return;
+    const menu = trigger.parentElement;
+    const opening = menu instanceof HTMLDetailsElement && !menu.open;
     const choices = open();
     if (!choices) return;
     const preferred = event.key === "ArrowUp" ? "button:last-child" : 'button[aria-pressed="true"]';
     const button = choices.querySelector<HTMLButtonElement>(preferred) ?? choices.querySelector("button");
     button?.focus({ preventScroll: true });
-    // The disclosure sizes itself on toggle. Scroll only the grid after placement.
-    requestAnimationFrame(() => {
+    // A disclosure measures the available space on toggle, which can run
+    // after the next animation frame. A chat dialog is already positioned.
+    const reveal = () => {
       if (button?.matches(":focus") && choices.scrollHeight > choices.clientHeight) {
         choices.scrollTop = button.offsetTop - (choices.clientHeight - button.offsetHeight) / 2;
       }
-    });
+    };
+    if (opening) menu.addEventListener("toggle", reveal, { once: true });
+    else reveal();
   });
 }
