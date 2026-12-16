@@ -426,6 +426,8 @@ export const PLATFORM_SHELL_STYLES = `
 .kl-panel[data-platform-preview="true"] .kl-presence-trigger-status { font-size: 10px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kl-panel[data-platform-preview="true"] .kl-topbar-drag-space { display: block; flex: 1 1 auto; min-width: 0; }
 .kl-topbar-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+.kl-panel[data-platform-preview="true"] .kl-topbar-actions > .kl-icon-button { padding: 0; }
+.kl-topbar-actions > .kl-icon-button > .kl-icon { width: 18px; height: 18px; }
 .kl-panel[data-platform-preview="true"] .kl-topbar-actions > .kl-mailbox-trigger { width: 32px; min-width: 32px; flex-basis: 32px; }
 @container kl-panel (max-width: 1150px) { .kl-topbar-actions { gap: 8px; } }
 .kl-panel[data-platform-preview="true"] .kl-finder-trigger { min-width: 170px; height: 32px; min-height: 32px; border-radius: 7px; padding: 0 10px; }

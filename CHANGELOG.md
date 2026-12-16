@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.17
+
+- Centered the window controls. Diagonal arrows point out to maximize KikiLink and in to restore the previous window size.
+- Direct and Groups now use the Feed reaction picker, with the same 20 emoji in the same order and the 🌸 chat reaction on supported Cloud servers.
+- The Feed picker now opens above or below the button to keep the emoji visible near the edges of the window.
+
 ## 2.0.16
 
 - Maximize KikiLink with the button next to Close. Restore the window to its previous position without leaving the current tab.

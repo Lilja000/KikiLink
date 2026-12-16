@@ -14,18 +14,23 @@ export function trackMenuPlacement(menu: HTMLDetailsElement, trigger: HTMLElemen
     tracking.abort();
     menu.removeAttribute("data-open-above");
     items.style.removeProperty(heightProperty);
+    items.style.removeProperty("--kl-menu-left");
   };
   const place = () => {
     if (!menu.isConnected || !menu.open || enabled && !enabled()) { stop(); return; }
     const frame = scroller.getBoundingClientRect(), anchor = trigger.getBoundingClientRect();
+    // A disclosure can open before its scrollport has completed layout.
+    if (!frame.height || !anchor.height) return;
     const viewport = window.visualViewport, viewportTop = viewport?.offsetTop ?? 0;
     const top = Math.max(frame.top, viewportTop);
     const bottom = Math.min(frame.bottom, viewportTop + (viewport?.height ?? innerHeight));
     if (anchor.bottom <= top || anchor.top >= bottom) { menu.open = false; stop(); return; }
     const height = items.scrollHeight + items.offsetHeight - items.clientHeight;
     const { openAbove, available } = menuVerticalSpace(anchor, top, bottom, height);
+    const left = Math.max(frame.left + 8, Math.min(anchor.left, frame.right - items.offsetWidth - 8));
     menu.toggleAttribute("data-open-above", openAbove);
     items.style.setProperty(heightProperty, `${Math.max(0, available)}px`);
+    items.style.setProperty("--kl-menu-left", `${left - anchor.left}px`);
   };
   const options = { signal: tracking.signal, passive: true };
   scroller.addEventListener("scroll", place, options);

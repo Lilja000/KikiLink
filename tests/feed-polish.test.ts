@@ -202,6 +202,28 @@ describe("Feed interaction polish", () => {
     expect(root.querySelector("details")!.open).toBe(false);
   });
 
+  it("keeps the reaction grid visible near the top, right and bottom of Feed", async () => {
+    const { view } = setup(async () => ({ items: [post()], nextCursor: null }), true);
+    await view.render({ reactions: REACTIONS.map(([id]) => id) });
+    const scroller = view.element.closest<HTMLElement>(".kl-cloud")!;
+    const picker = view.element.querySelector<HTMLDetailsElement>(".kl-reaction-picker")!;
+    const grid = picker.querySelector<HTMLElement>(".kl-reaction-choices")!;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 100, 360, 540));
+    const trigger = vi.spyOn(picker.querySelector("summary")!, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(300, 160, 36, 30));
+    Object.defineProperties(grid, { scrollHeight: { value: 254 }, offsetWidth: { value: 206 } });
+    picker.open = true;
+    picker.dispatchEvent(new Event("toggle"));
+    expect(picker.hasAttribute("data-open-above")).toBe(false);
+    expect(grid.style.getPropertyValue("--kl-menu-left")).toBe("-144px");
+    expect(grid.style.getPropertyValue("--kl-surface-height")).toBe("436px");
+    trigger.mockReturnValue(new DOMRect(50, 570, 36, 30));
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(picker.hasAttribute("data-open-above")).toBe(true);
+    expect(grid.style.getPropertyValue("--kl-menu-left")).toBe("0px");
+    expect(grid.style.getPropertyValue("--kl-surface-height")).toBe("456px");
+  });
+
   it("supports arrow navigation, Escape, one-tap touch selection and outside dismissal through the existing menu", async () => {
     const { view, request } = setup(async (method, _path, body) => method === "PUT" ? { mine: body.reaction, counts: [{ reaction: body.reaction, count: 1 }] } : { items: [post()], nextCursor: null });
     await view.render({ reactions: REACTIONS.map(([id]) => id) });

@@ -10,6 +10,7 @@ import { element } from "./dom";
 import { CloudError } from "./client";
 import { FeedReadRecovery, feedRecoveryConflict, type FeedReadAccess } from './feed-read-recovery';
 import { SocialUI, REACTIONS, type Reaction } from "./social-ui";
+import { bindReactionGrid, bindReactionTrigger, feedReactions, reactionButton } from "./reaction-picker";
 import { kikiIcon } from "../modules/link-chat/icons";
 import { FeedViews, showViewCount } from "./feed-views";
 import { FeedCommentsDialog } from "./feed-comments-dialog";
@@ -882,9 +883,10 @@ export class CloudFeedView {
     };
     await load();
   }
-  #feedMenu(label: string, actions: HTMLElement[]): HTMLElement {
+  #feedMenu(label: string, actions: HTMLElement[], variant: "actions" | "reactions" = "actions"): HTMLDetailsElement {
     const menu = this.ui.menu(label, actions) as HTMLDetailsElement;
-    if (!this.options.platformPreview) return menu;
+    const reactions = variant === "reactions";
+    if (!this.options.platformPreview && !reactions) return menu;
     const summary = menu.querySelector("summary")!;
     const items = menu.querySelector<HTMLElement>(".kl-social-menu-items")!;
     let release: (() => void) | undefined;
@@ -897,12 +899,12 @@ export class CloudFeedView {
       if (!menu.open) { stop(); return; }
       this.#stopMenuTracking?.();
       const scroller = menu.closest<HTMLElement>(".kl-comment-dialog-scroll, .kl-cloud");
-      const enabled = () => Boolean(getComputedStyle(items).getPropertyValue("--kl-fit-feed-menu").trim());
-      if (scroller && enabled()) {
+      const enabled = reactions ? undefined : () => Boolean(getComputedStyle(items).getPropertyValue("--kl-fit-feed-menu").trim());
+      if (scroller && (!enabled || enabled())) {
         this.#stopMenuTracking = stop;
-        release = trackMenuPlacement(menu, summary, items, scroller, "--kl-feed-menu-height", enabled);
+        release = trackMenuPlacement(menu, summary, items, scroller, reactions ? "--kl-surface-height" : "--kl-feed-menu-height", enabled);
       }
-      if (menu.open) items.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+      if (menu.open && !reactions) items.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
     });
     return menu;
   }
@@ -1634,46 +1636,23 @@ export class CloudFeedView {
         for (const button of root.querySelectorAll<HTMLButtonElement>("button")) button.disabled = false;
       }
     };
-    const reactionButton = (key: Reaction, emoji: string, label: string, count?: number) => {
-      const button = this.ui.button(label, () => react(key), undefined, "kl-reaction");
-      button.replaceChildren(element("span", { text: emoji, ariaHidden: "true" }), ...(count ? [element("span", { text: String(count) })] : []));
-      button.setAttribute("aria-pressed", String(state.mine === key));
-      button.dataset.reaction = key;
-      button.setAttribute("aria-label", `${label}${count ? `: ${count}` : ""}${state.mine === key ? " · your reaction" : ""}`);
-      return button;
-    };
+    const buttonFor = (item: typeof feedReactions[number], count?: number) =>
+      reactionButton(this.ui.button(item.label, () => react(item.id), undefined, "kl-reaction"), item, state.mine === item.id, count);
     const render = () => {
       root.dataset.snapshot = JSON.stringify(state);
       root.replaceChildren();
-      for (const [key, emoji, label] of REACTIONS) {
-        const count = state.counts.find(r => r.reaction === key)?.count ?? 0;
-        if (count || state.mine === key) root.append(reactionButton(key, emoji, label, count));
+      for (const item of feedReactions) {
+        const count = state.counts.find(r => r.reaction === item.id)?.count ?? 0;
+        if (count || state.mine === item.id) root.append(buttonFor(item, count));
       }
-      // Share menus' outside-click and touch-safe focus handling. Twenty
-      // choices stay inside the picker; only existing reactions occupy the row.
-      const buttons = REACTIONS.filter(([key]) => allowed.includes(key)).map(([key, emoji, label]) => reactionButton(key, emoji, label));
-      const picker = this.ui.menu("Add a reaction", buttons) as HTMLDetailsElement;
+      const buttons = feedReactions.filter(item => allowed.includes(item.id)).map(item => buttonFor(item));
+      const picker = this.#feedMenu("Add a reaction", buttons, "reactions");
       picker.className = "kl-reaction-picker";
       const summary = picker.querySelector("summary")!;
       summary.replaceChildren(kikiIcon("add-reaction"));
       const choices = picker.querySelector<HTMLElement>(".kl-social-menu-items")!;
-      choices.className = "kl-reaction-choices"; choices.setAttribute("role", "group"); choices.setAttribute("aria-label", "Choose a reaction");
-      summary.addEventListener("keydown", event => {
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-        event.preventDefault(); event.stopPropagation(); picker.open = true;
-        (event.key === "ArrowUp" ? buttons.at(-1) : buttons.find(button => button.getAttribute("aria-pressed") === "true") ?? buttons[0])?.focus();
-      });
-      choices.addEventListener("keydown", event => {
-        const index = buttons.indexOf(event.target as HTMLButtonElement);
-        if (index < 0) return;
-        const offsets: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 };
-        let target: number;
-        if (event.key === "Home") target = 0;
-        else if (event.key === "End") target = buttons.length - 1;
-        else if (event.key in offsets) target = Math.max(0, Math.min(buttons.length - 1, index + offsets[event.key]!));
-        else return;
-        event.preventDefault(); event.stopPropagation(); buttons[target]?.focus();
-      });
+      bindReactionGrid(choices);
+      bindReactionTrigger(summary, () => { picker.open = true; return choices; });
       if (this.options.platformPreview) root.append(picker);
       else root.prepend(picker);
     };

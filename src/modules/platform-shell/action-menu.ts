@@ -70,7 +70,7 @@ export class ShellActionMenu {
     });
   }
 
-  open(anchor: HTMLElement, title: string, actions: readonly ShellAction[], detail?: string, compact = false, showHeading: boolean | string = !compact): void {
+  open(anchor: HTMLElement, title: string, actions: readonly ShellAction[] | HTMLElement, detail?: string, compact = false, showHeading: boolean | string = !compact): void {
     if (this.#destroyed) return;
     if (this.element.open && this.#anchor === anchor) { this.close(); return; }
     this.close(false);
@@ -85,6 +85,22 @@ export class ShellActionMenu {
       if (detail) heading.append(element("small", { text: detail }));
       this.element.append(heading);
     }
+    if (actions instanceof HTMLElement) this.element.append(actions);
+    else this.#renderActions(actions, compact);
+    this.element.showModal();
+    anchorSurface(this.element, anchor, anchor.closest(".kl-panel")?.getBoundingClientRect());
+    if (this.variant === "explore") {
+      this.#anchorRect = anchor.getBoundingClientRect();
+      this.#scrollRoot = anchor.getRootNode();
+      this.#scrollRoot.addEventListener("scroll", this.#scroll, true);
+    }
+    window.addEventListener("resize", this.#resize);
+    window.visualViewport?.addEventListener("resize", this.#resize);
+    window.visualViewport?.addEventListener("scroll", this.#resize);
+    this.element.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+  }
+
+  #renderActions(actions: readonly ShellAction[], compact: boolean): void {
     const emojiGrid = element("div", { className: "kl-chat-emoji-grid", ariaLabel: "Emoji" });
     emojiGrid.setAttribute("role", "group");
     const quickActions = element("div", { className: "kl-chat-menu-quick-actions", ariaLabel: "Quick actions" },
@@ -112,17 +128,6 @@ export class ShellActionMenu {
         quickActions.append(button);
       } else this.element.append(button);
     }
-    this.element.showModal();
-    anchorSurface(this.element, anchor, anchor.closest(".kl-panel")?.getBoundingClientRect());
-    if (this.variant === "explore") {
-      this.#anchorRect = anchor.getBoundingClientRect();
-      this.#scrollRoot = anchor.getRootNode();
-      this.#scrollRoot.addEventListener("scroll", this.#scroll, true);
-    }
-    window.addEventListener("resize", this.#resize);
-    window.visualViewport?.addEventListener("resize", this.#resize);
-    window.visualViewport?.addEventListener("scroll", this.#resize);
-    this.element.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
   }
 
   close(restoreFocus = true): void {
