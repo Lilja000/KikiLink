@@ -179,6 +179,15 @@ export const PLAYERS_STYLES = `
  .kl-panel[data-platform-preview="true"] .kl-roster-page[data-people-view="players"] .kl-roster-entry-actions { --kl-players-small: 38px; gap: 4px; }
  .kl-panel[data-platform-preview="true"] .kl-roster-page[data-people-view="players"] .kl-player-tag { max-width: min(90px,100%); }
 }
+@container kl-people (width <= 510px) {
+ :host([data-text-scale$="large"]) .kl-panel .kl-roster-page[data-people-view="players"] .kl-roster-list-pane {
+  grid-template-columns: minmax(0,1fr); grid-template-rows: auto auto auto auto minmax(0,1fr);
+  grid-template-areas: "search" "scopes" "filters" "context" "results";
+ }
+ :host([data-text-scale$="large"]) .kl-panel .kl-roster-page[data-people-view="players"] .kl-roster-filters {
+  justify-content: flex-start; margin-top: 4px;
+ }
+}
 @container kl-people (width <= 410px) {
  .kl-panel[data-platform-preview="true"] .kl-roster-page[data-people-view="players"] :is(.kl-roster-scope,.kl-directory-filter) { padding-inline: 6px; }
  .kl-panel[data-platform-preview="true"] .kl-roster-page[data-people-view="players"] .kl-roster-filters { gap: 4px; }

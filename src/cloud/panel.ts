@@ -274,6 +274,10 @@ export class CloudPanel {
     this.#status.setAttribute("aria-live", "polite");
     document.addEventListener("visibilitychange", this.#resumeFeed);
     this.#unsubscribe = client.subscribe((kind, cause) => {
+      if (kind === "chat-features" && client.chatFeatures) {
+        this.#thread?.updateChatFeatures(client.chatFeatures);
+        return;
+      }
       if (['session', 'disconnected', 'profiles-cleared'].includes(kind)) this.#moderation.hide();
       if (kind === "receipts") {
         if (this.#thread && this.#tab === "groups" && !this.element.hidden)
@@ -1191,10 +1195,10 @@ export class CloudPanel {
       groupLive: this.#sessionInfo?.features?.groupLive ?? false,
       groupPins: this.#sessionInfo?.features?.groupPins ?? false,
       messageReceipts: this.#sessionInfo?.features?.messageReceipts ?? false,
-      groupMessageMedia: this.#sessionInfo?.features?.groupMessageMedia ?? false,
+      groupMessageMedia: this.client.chatFeatures?.groupMessageMedia ?? this.#sessionInfo?.features?.groupMessageMedia ?? false,
       messageAudio: this.#sessionInfo?.features?.messageAudio ?? false,
-      messageReactions: this.#sessionInfo?.features?.messageReactions ?? false,
-      chatReactionChoices: this.#sessionInfo?.features?.chatReactionChoices ?? false,
+      messageReactions: this.client.chatFeatures?.messageReactions ?? this.#sessionInfo?.features?.messageReactions ?? false,
+      chatReactionChoices: this.client.chatFeatures?.chatReactionChoices ?? this.#sessionInfo?.features?.chatReactionChoices ?? false,
       liveChanged: live => {
         const count = live.members.filter(m => m.status !== "unavailable" && !this.options.isBlocked(m.memberNumber)).length;
         online.textContent = ` · ${count} online`;

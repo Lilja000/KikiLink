@@ -466,6 +466,14 @@ ${FEED_IDENTITY_STYLES}
 .kl-preferences-editor--platform .kl-preference-category > summary { min-height:36px; font-size:12px; font-weight:650; }
 .kl-preferences-editor--platform .kl-preference-category > .kl-preference-list { padding:0 11px; }
 .kl-preferences-editor--platform .kl-preferences-status:empty { display:none; }
+@container (min-width:481px) {
+  :host([data-text-scale$="large"]) .kl-preference-inline { flex-basis:calc(320px + 22 * var(--kl-type-offset)); }
+}
+@container (max-width:455px) {
+  :host([data-text-scale$="large"]) .kl-preference-inline { grid-auto-flow:row;grid-template-columns:repeat(3,minmax(0,1fr)); }
+  :host([data-text-scale$="large"]) .kl-preference-inline button:nth-child(3n) { border-inline-end:0; }
+  :host([data-text-scale$="large"]) .kl-preference-inline button:nth-child(n+4) { border-top:1px solid var(--kl-border); }
+}
 @container (max-width:480px) {
   .kl-preferences-editor--platform .kl-preference-row { flex-direction:column; align-items:stretch; }
   .kl-preference-inline { flex:auto; }

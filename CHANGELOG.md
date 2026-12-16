@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.16
+
+- Maximize KikiLink with the button next to Close. Restore the window to its previous position without leaving the current tab.
+- Large and Extra Large text now apply to more profile fields, menu labels and dialogs.
+- Fixed horizontal overflow in the sidebar, image picker, settings and room list. Notifications leave the bottom controls accessible on small screens.
+- Direct and Groups refresh Cloud attachment and reaction availability during an open session. The image picker keeps the selected file when you retry.
+- Fixed adding and removing emoji reactions on Cloud messages in Direct and Groups.
+
 ## 2.0.15
 
 - Fixed a BC R134 sync issue that could undo Give, Take, Swap, Wear or Remove a moment after a custom activity.

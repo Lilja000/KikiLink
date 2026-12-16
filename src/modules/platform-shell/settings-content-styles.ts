@@ -7,7 +7,7 @@ export const SETTINGS_CONTENT_STYLES = `
 .kl-settings-quick-row strong { font-weight: 500; font-size: 12px; overflow-wrap: anywhere; }
 .kl-settings-quick-row small { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kl-muted); }
 .kl-panel[data-platform-preview="true"] .kl-settings-quick-row > .kl-icon-button { flex: none; width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; }
-.kl-settings-group-body > .kl-settings-quick-list + button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 150px; height: 36px; min-height: 36px; padding: 0 12px; margin: 4px 0 12px; white-space: nowrap; font-size: 12px; font-weight: 550; }
+.kl-settings-group-body > .kl-settings-quick-list + button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 150px; max-width: 100%; min-height: 36px; padding: 0 12px; margin: 4px 0 12px; font-size: 12px; font-weight: 550; }
 .kl-settings-group-body > .kl-settings-quick-list + button .kl-icon { width: 16px; height: 16px; flex: none; }
 .kl-settings-quick-dialog { position: fixed; inset: 0; margin: auto; width: min(540px, calc(100vw - 24px)); }
 .kl-settings-quick-dialog > .kl-dialog-body { display: grid; gap: 14px; overflow: auto; padding: 16px; }
@@ -32,7 +32,7 @@ export const SETTINGS_CONTENT_STYLES = `
 .kl-settings-backup-actions, .kl-game-notebook-actions { display: flex; max-width: 52%; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
 .kl-settings-backup-actions > p { flex-basis: 100%; text-align: right; }
 :is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-setting-help:empty { display: none; }
-:is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-setting-row { flex-wrap: nowrap; }
+:is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-setting-row:not(:has(> select)) { flex-wrap: nowrap; }
 :is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-inline-setting-error { width: 100%; }
 :is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-setting-row:has([aria-invalid=true]) { flex-wrap: wrap; }
 :is(#kikilink-settings-panel-about, #kikilink-settings-panel-players) .kl-settings-group-body .kl-text-button { padding-inline: 12px; font-size: var(--kl-type-sm); font-weight: 550; }
@@ -79,6 +79,12 @@ export const SETTINGS_CONTENT_STYLES = `
 }
 .kl-settings-group-body > .kl-setting-row > .kl-setting-copy > .kl-setting-help { margin: 0; }
 .kl-settings-group-body > .kl-setting-row > .kl-select { flex: none; padding: 5px 28px 5px 8px; }
+:host([data-text-scale$="large"]) .kl-settings-group-body > .kl-setting-row > select.kl-select {
+  width: 10.5em; max-width: 100%; padding-inline-end: 8px;
+}
+@container kl-workspace (width <= 400px) {
+  :host([data-text-scale$="large"]) .kl-settings-group-body > .kl-setting-row > select.kl-select { width: 100%; }
+}
 .kl-settings-group-body > :first-child.kl-setting-action-row { border-top: 0; }
 .kl-settings-panel .kl-switch,
 :host([data-density="super-compact"]) .kl-settings-panel .kl-switch { height: 22px; }

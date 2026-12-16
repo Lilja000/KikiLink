@@ -1,5 +1,17 @@
 [
   {
+    "version": "2.0.16",
+    "date": "2026-12-16",
+    "title": "Larger text and a full-window view",
+    "summary": "Use the button next to Close to fill the window with KikiLink. Press it again to return to your previous position.",
+    "highlights": [
+      "Large and Extra Large text now reach more of Profiles, menus and dialogs. Long labels wrap to fit.",
+      "The sidebar and image picker fit without a horizontal scrollbar. On small screens, notifications leave the chat controls within reach.",
+      "Direct and Groups pick up changes to Cloud image uploads and emoji reactions without a new sign-in.",
+      "Choose a local image or paste it with Ctrl+V. If Cloud needs to reconnect, you can retry with the same file."
+    ]
+  },
+  {
     "version": "2.0.15",
     "date": "2026-12-13",
     "title": "Custom activities and chat checkmarks",

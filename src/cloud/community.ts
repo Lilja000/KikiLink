@@ -201,6 +201,13 @@ export class CommunityService {
     this.#nativeFriends = new Set(adapter.ownFriends?.() ?? []);
     try { const old = JSON.parse(storage.getItem(this.#friendsKey) ?? "null"); if (Array.isArray(old)) this.#nativeFriends = new Set(old.filter(n => Number.isSafeInteger(n) && n > 0)); } catch { /* First successful sync records a baseline. */ }
     this.#disposers.push(client.subscribe((kind, cause) => {
+      if (kind === "chat-features" && this.supported && client.chatFeatures) {
+        this.directMessageMedia = client.chatFeatures.directMessageMedia;
+        this.messageReactions = client.chatFeatures.messageReactions;
+        this.chatReactionChoices = client.chatFeatures.chatReactionChoices;
+        this.#changed();
+        return;
+      }
       if (kind === 'profiles-cleared' && cause === 'ready') return;
       if (kind === "session") {
         this.groupInvitationHistoryPreview = false;
@@ -313,7 +320,11 @@ export class CommunityService {
       if (me.directRecovery !== undefined && (!me.directRecovery || !/^[a-f0-9]{32}$/u.test(me.directRecovery.generation) || typeof me.directRecovery.restored !== "boolean"))
         throw new Error("Cloud recovery state is invalid.");
       this.directRecovery = me.directRecovery;
-      this.channelMessaging = !!me.features.channelMessaging; this.supported = true; this.mentions = !!me.features.mentions; this.directHistory = !!me.features.directHistory; this.messageAudio = !!me.features.messageAudio; this.directMessageMedia = !!me.features.directMessageMedia; this.messageReactions = !!me.features.messageReactions; this.chatReactionChoices = !!me.features.chatReactionChoices;
+      this.channelMessaging = !!me.features.channelMessaging; this.supported = true; this.mentions = !!me.features.mentions; this.directHistory = !!me.features.directHistory; this.messageAudio = !!me.features.messageAudio;
+      const chat = this.client.chatFeatures ?? me.features;
+      this.directMessageMedia = !!chat.directMessageMedia;
+      this.messageReactions = !!chat.messageReactions;
+      this.chatReactionChoices = !!chat.chatReactionChoices;
       await this.client.request<{ directMessages: boolean }>("GET", "/v1/capabilities/me");
       if (epoch !== this.#epoch || this.#destroyed) return;
       await this.client.request("PUT", "/v1/capabilities/me", { friendRequests: true, directMessages: true });
