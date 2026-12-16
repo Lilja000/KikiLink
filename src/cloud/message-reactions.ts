@@ -55,13 +55,18 @@ export class MessageReactions {
         if (!this.#picker?.element.open) event.stopImmediatePropagation();
       }, true);
     }
-    this.#unsubscribe = client.subscribe(kind => {
-      if (["communities", "session", "profiles-cleared", "relationships", "groups", "message-reactions", "direct-reactions"].includes(kind)) this.#details?.close();
-      if (["communities", "session", "profiles-cleared", "relationships", "groups"].includes(kind)) {
+    this.#unsubscribe = client.subscribe((kind, cause) => {
+      const invalidate = ["session", "profiles-cleared", "relationships"].includes(kind) ||
+        kind === "communities" && options.kind === "channel" ||
+        kind === "groups" && options.kind === "group" ||
+        kind === "chat-features" && cause === "reactions" && options.kind !== "channel";
+      const update = options.kind === "channel" ? "channel-messages" : options.kind === "group" ? "message-reactions" : "direct-reactions";
+      if (invalidate || kind === update) this.#details?.close();
+      if (invalidate) {
         this.#epoch++;
         for (const b of this.#bindings) { delete b.state; delete b.retry; delete b.error; b.pending = false; this.#render(b); }
       }
-      if (["session", "ready", "profiles-cleared", "relationships", "groups", options.kind === "channel" ? "channel-messages" : options.kind === "group" ? "message-reactions" : "direct-reactions"].includes(kind)) this.schedule();
+      if (invalidate || kind === "ready" || kind === update) this.schedule();
     });
     document.addEventListener("pointerdown", this.#outside, true);
     document.addEventListener("visibilitychange", this.#visible);
@@ -71,6 +76,29 @@ export class MessageReactions {
     const root = element("div", { className: "kl-message-reactions", ariaLabel: "Message reactions", hidden: true });
     const binding: Binding = { id, root, pending: false };
     this.#bindings.add(binding); host.append(root); this.schedule();
+  }
+  messageIdFor(host: HTMLElement): string | undefined {
+    return [...this.#bindings].find(b => host.contains(b.root))?.id;
+  }
+  canOpen(host: HTMLElement): boolean {
+    if (!this.#picker || this.#closed || !this.#active || !this.client.connected ||
+        !this.options.enabled() || this.options.canReact?.() === false || !this.container.contains(host)) return false;
+    const binding = [...this.#bindings].find(b => host.contains(b.root));
+    return !!binding && !binding.pending && binding.state?.available !== false &&
+      !binding.root.querySelector(".kl-message-reaction-trigger:disabled");
+  }
+  async openFor(host: HTMLElement): Promise<void> {
+    // Menus can outlive a render of the chips, or open before the first read.
+    if (!this.canOpen(host)) return;
+    const epoch = this.#epoch;
+    if (!host.querySelector(".kl-message-reaction-trigger")) {
+      clearTimeout(this.#timer);
+      this.#timer = undefined;
+      if (this.#task) await this.#task;
+      if (epoch !== this.#epoch || !this.canOpen(host)) return;
+      if (!host.querySelector(".kl-message-reaction-trigger")) await this.refresh();
+    }
+    if (epoch === this.#epoch && this.canOpen(host)) host.querySelector<HTMLButtonElement>(".kl-message-reaction-trigger")?.click();
   }
   #multiple(): boolean { return !!this.options.platformChat && !!this.options.choices?.() && this.options.kind !== "channel"; }
   #selected(state: Extract<MessageReactionState, { available: true }>, id: string): boolean {
@@ -139,6 +167,10 @@ export class MessageReactions {
     for (const b of this.#bindings) if (b.pending) { b.pending = false; delete b.state; this.#render(b); }
   }
   resume(): void { this.#active = true; this.schedule(); }
+  #atBottom(): boolean {
+    const list = this.container;
+    return !!this.options.platformChat && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
+  }
   destroy(): void {
     this.pause(); this.#closed = true; this.#unsubscribe(); this.#bindings.clear();
     this.#details?.destroy(); this.#picker?.destroy();
@@ -165,6 +197,8 @@ export class MessageReactions {
           if(!result)return;
           if (generation && (generation !== this.options.generation?.() || (result as { recoveryGeneration?: string }).recoveryGeneration !== generation)) throw new CloudError("recovery_generation_changed");
           if (epoch !== this.#epoch || this.#closed || !this.#active) return;
+          // Touch controls can wrap the last line. Measure only once per changed batch.
+          let followTail: boolean | undefined;
           for (const { messageId, ...state } of result.items) for (const b of this.#bindings) {
             if (b.id !== messageId || b.pending || !this.container.contains(b.root)) continue;
             // A read begun before a confirmed write cannot replace its newer count.
@@ -173,8 +207,12 @@ export class MessageReactions {
             b.state = state; if (generation) b.generation = generation; else delete b.generation;
             if (!state.available) { delete b.retry; delete b.error; }
             else if (!b.retry) delete b.error;
-            if (!unchanged) this.#render(b);
+            if (!unchanged) {
+              followTail ??= this.#atBottom();
+              this.#render(b);
+            }
           }
+          if (followTail) this.container.scrollTop = this.container.scrollHeight;
         }
       } catch {
         if (epoch !== this.#epoch || this.#closed) return;
@@ -217,7 +255,14 @@ export class MessageReactions {
         b.retry = intent; b.error = "Reaction not confirmed.";
       }
     } finally {
-      if (epoch === this.#epoch && !this.#closed) { b.pending = false; this.#render(b); this.schedule(); this.options.channel?.changed?.(); }
+      if (epoch === this.#epoch && !this.#closed) {
+        const followTail = this.#atBottom();
+        b.pending = false;
+        this.#render(b);
+        if (followTail) this.container.scrollTop = this.container.scrollHeight;
+        this.schedule();
+        this.options.channel?.changed?.();
+      }
       this.options.group?.changed?.();
     }
   }

@@ -89,6 +89,13 @@ function requestClass(method: string, path: string): RequestClass {
 type CloudConnectionState =
   "idle" | "connecting" | "verifying" | "connected" | "unavailable";
 
+export interface ChatFeatures {
+  directMessageMedia: boolean;
+  groupMessageMedia: boolean;
+  messageReactions: boolean;
+  chatReactionChoices: boolean;
+}
+
 /** Optional account-pinned service. Construction is passive; authenticated login starts it. */
 export class CloudClient {
   readonly memberNumber: number;
@@ -96,6 +103,9 @@ export class CloudClient {
   readonly #fetch: typeof fetch;
   readonly #now: () => number;
   #session: CloudSession | undefined;
+  #chatFeatures: ChatFeatures | undefined;
+  #metadataRequest = 0;
+  #lastChatMetadata = 0;
   #addonUsers: number | undefined;
   #addonUsersRefreshAt = 0;
   #addonUsersRead: Promise<void> | undefined;
@@ -227,6 +237,27 @@ export class CloudClient {
   }
   /** Public base URL only; authentication credentials stay inside this client. */
   get origin(): string { return this.#origin; }
+  get chatFeatures(): Readonly<ChatFeatures> | undefined { return this.#chatFeatures; }
+
+  // The event stream can reconnect to an updated server without a new login.
+  // Reuse authenticated account reads, including those already made for recovery.
+  #rememberChatFeatures(value: unknown, request: number): void {
+    if (request <= this.#lastChatMetadata || !value || typeof value !== "object") return;
+    const { directMessageMedia, groupMessageMedia, messageReactions, chatReactionChoices } = value as Partial<ChatFeatures>;
+    if (typeof directMessageMedia !== "boolean" || typeof groupMessageMedia !== "boolean" ||
+        typeof messageReactions !== "boolean") return;
+    this.#lastChatMetadata = request;
+    const previous = this.#chatFeatures;
+    const choices = chatReactionChoices === true;
+    if (previous && previous.directMessageMedia === directMessageMedia && previous.groupMessageMedia === groupMessageMedia &&
+        previous.messageReactions === messageReactions && previous.chatReactionChoices === choices) return;
+    this.#chatFeatures = { directMessageMedia, groupMessageMedia, messageReactions, chatReactionChoices: choices };
+    if (previous) {
+      const reactionsChanged = previous.messageReactions !== messageReactions || previous.chatReactionChoices !== choices;
+      this.#notify("chat-features", reactionsChanged ? "reactions" : "media");
+    }
+  }
+
   get addonUsers(): number | undefined { return this.#addonUsers; }
   #rememberAddonUsers(count: unknown): void {
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return;
@@ -573,6 +604,10 @@ export class CloudClient {
     return () => this.#listeners.delete(listener);
   }
   #notify(kind: string, cause?: string): void {
+    if (kind === "session") {
+      this.#chatFeatures = undefined;
+      this.#lastChatMetadata = this.#metadataRequest;
+    }
     for (const listener of this.#listeners) {
       try {
         if (cause === undefined) listener(kind); else listener(kind, cause);
@@ -661,6 +696,7 @@ export class CloudClient {
     authenticated = true,
     signal?: AbortSignal,
   ): Promise<T> {
+    const metadata = authenticated && method === "GET" && path === "/v1/me" ? ++this.#metadataRequest : 0;
     const { response, validate } = await this.#response(method, path, body, authenticated, signal);
     validate();
     let value: T;
@@ -670,9 +706,9 @@ export class CloudClient {
       try { value = JSON.parse(new TextDecoder().decode(bytes)) as T; }
       catch { throw new CloudError("invalid_response"); }
     } else value = undefined as T;
-    if (authenticated && method === "GET" && path === "/v1/me" && value && typeof value === "object" &&
-      "memberNumber" in value && value.memberNumber === this.memberNumber && "addonUsers" in value) {
-      this.#rememberAddonUsers(value.addonUsers);
+    if (metadata && value && typeof value === "object" && "memberNumber" in value && value.memberNumber === this.memberNumber) {
+      if ("addonUsers" in value) this.#rememberAddonUsers(value.addonUsers);
+      if ("features" in value) this.#rememberChatFeatures(value.features, metadata);
     }
     // Keep the last complete profile visible until the complete save response is ready.
     const boundProfile=path==='/v1/profiles/me'&&!!body&&typeof body==='object'&&'recoveryGeneration' in body;

@@ -15,7 +15,7 @@ import { GroupListMenu } from "./group-list-menu";
 import { MessageReactions } from "./message-reactions";
 import { SocialUI } from "./social-ui";
 import { GroupLiveView } from "./group-live";
-import { CloudError } from "./client";
+import { CloudError, type ChatFeatures } from "./client";
 import { MessageInteraction } from "../modules/link-chat/message-interaction";
 import { clipboardImages, messageActions, copyMessageText, shouldSendMessage } from "../modules/link-chat/message-controls";
 import { ReplyComposer, replyPreview } from "../modules/link-chat/reply-composer";
@@ -206,8 +206,6 @@ export class CloudGroupThread {
     this.#draft.addEventListener("blur", () => this.#live?.signal(false));
     this.#send = ui.button("Send", () => this.send(), "send", "kl-social-button kl-social-primary", false);
     this.#attach = ui.button(options.platformPreview ? "Attach images" : "Add image", () => {if(this.#editable() && options.groupMessageMedia)this.#imageInput.click();}, "image", "kl-social-icon-button", false);
-    this.#attach.hidden = !options.platformPreview && !options.groupMessageMedia;
-    if (options.platformPreview && !options.groupMessageMedia) this.#attach.title = "Image attachments are unavailable in this Cloud session";
     this.#audio = new MessageAudio(ui.options.client, this.element);
     this.#attachAudio = ui.button("Attach MP3", () => {
       if (!this.#editable() || !options.messageAudio || this.#sendState.pending || this.draft.audioIds?.length) return;
@@ -321,7 +319,17 @@ export class CloudGroupThread {
         element("div", { className: "kl-group-compose-actions" },
           ...(options.platformPreview ? [] : [element("small", { text: "Shift + Enter for a new line" })]), this.#draftCount)));
     if (this.#composeMenu) this.element.append(this.#composeMenu.element);
-    if (options.messageReactions) this.#reactions = new MessageReactions(ui.options.client, this.#list, { base: `/v1/conversations/${group.conversationId}`, kind: "group", platformChat: options.platformPreview === true, choices: () => !!options.chatReactionChoices, isBlocked: member => ui.options.isBlocked(member) || !!ui.options.client.isProfileBlocked?.(member), canReact: () => this.#canMutate(), enabled: () => !!options.messageReactions && this.#active && this.#identity() && (this.options.history?.current() ?? true), ...(this.#source?{group:{groupId:group.id,conversationId:group.conversationId,label:group.title,source:this.#source,actions:this.#sendState.actions,changed:()=>this.#notifyDraft()}}:{}) });
+    this.#reactions = new MessageReactions(ui.options.client, this.#list, {
+      base: `/v1/conversations/${group.conversationId}`, kind: "group", platformChat: options.platformPreview === true,
+      choices: () => !!options.chatReactionChoices,
+      isBlocked: member => ui.options.isBlocked(member) || !!ui.options.client.isProfileBlocked?.(member),
+      canReact: () => this.#canMutate(),
+      enabled: () => !!options.messageReactions && this.#active && this.#identity() && (this.options.history?.current() ?? true),
+      ...(this.#source ? { group: {
+        groupId: group.id, conversationId: group.conversationId, label: group.title, source: this.#source,
+        actions: this.#sendState.actions, changed: () => this.#notifyDraft(),
+      } } : {}),
+    });
     this.#archiveNotice.append(element("span",{text:options.platformPreview ? "This conversation is archived." : "This conversation is archived. Your draft is kept."}),ui.button("Restore conversation",()=>this.options.restoreArchive?.(),"archive"));
     this.#draft.closest(".kl-group-composer")?.before(this.#archiveNotice);
     if(!this.#archiveNotice.isConnected&&!this.element.contains(this.#archiveNotice))this.element.append(this.#archiveNotice);
@@ -501,6 +509,12 @@ export class CloudGroupThread {
       }, "close", "kl-social-icon-button", false));
     for (const b of this.#audioDraft.querySelectorAll("button")) b.disabled = !this.#editable()||!!this.#sendState.pending;
   }
+  updateChatFeatures(features: Readonly<ChatFeatures>): void {
+    this.options.groupMessageMedia = features.groupMessageMedia;
+    this.options.messageReactions = features.messageReactions;
+    this.options.chatReactionChoices = features.chatReactionChoices;
+    this.#syncImages();
+  }
   #syncImages(): void {
     const ids = this.draft.mediaIds ?? [], upload = this.#sendState.upload;
     const signature = ids.join(",");
@@ -513,6 +527,9 @@ export class CloudGroupThread {
     this.#images.hidden = !ids.length;
     const busy = !this.#editable()||Boolean(this.#sendState.pending || upload?.controller);
     for (const button of this.#images.querySelectorAll<HTMLButtonElement>("button")) button.disabled = busy;
+    this.#attach.hidden = !this.options.platformPreview && !this.options.groupMessageMedia;
+    this.#attach.title = this.options.groupMessageMedia ? (this.options.platformPreview ? "Attach images" : "Add image")
+      : "Group images are disabled on this Cloud server.";
     this.#attach.disabled = !this.options.groupMessageMedia || busy || ids.length >= 4 || Boolean(upload?.files.length);
     this.#cancelUpload.hidden = !upload?.files.length;
     this.#retryUpload.hidden = !upload?.files.length || Boolean(upload.controller);
@@ -915,10 +932,9 @@ export class CloudGroupThread {
     if (!message || message.text === null || !row.dataset.actionable || this.ui.options.isBlocked(message.sender)) return [];
     const own = this.group.members.find(m => m.memberNumber === this.ui.options.client.memberNumber);
     const actions = message.text ? this.#quickActions(row) : [this.ui.button("Reply", () => this.#replyTo(row), "reply")];
-    if (this.options.platformPreview && this.#reactions) {
-      const trigger = row.querySelector<HTMLButtonElement>(".kl-message-reaction-trigger");
-      const react = this.ui.button("React…", () => trigger?.click(), "heart");
-      react.disabled = !trigger || trigger.disabled;
+    if (this.options.platformPreview && this.options.messageReactions && this.#reactions) {
+      const react = this.ui.button("React…", () => this.#reactions?.openFor(row), "heart");
+      react.disabled = !this.#reactions.canOpen(row);
       const people = this.ui.button("Who reacted", () => this.#reactions?.showParticipants(message.id, row, (member, name) => this.ui.options.openProfile(member, name)), "users");
       people.disabled = !this.#reactions.participants(message.id, row);
       actions.unshift(react, people);

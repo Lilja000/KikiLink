@@ -435,6 +435,7 @@ export const CHAT_PAGE_STYLES = `
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger .kl-icon { width: 13px; height: 13px; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reactions:has(> .kl-message-reaction-trigger:only-child) { height: 0; min-height: 0; margin: 0; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:only-child { position: absolute; top: -8px; right: 72px; z-index: 3; width: 32px; min-width: 32px; height: 32px; min-height: 32px; border-color: var(--kl-border); background: var(--kl-surface-2); }
+.kl-chat-page :is(.kl-message-row, .kl-group-message)[data-direction="outgoing"] .kl-message-reaction-trigger:only-child { inset-inline: 72px auto; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message):is(:hover, :focus-within) .kl-message-reaction-trigger,
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:focus-visible { outline: 2px solid var(--kl-accent); outline-offset: 2px; }
@@ -596,7 +597,7 @@ export const CHAT_PAGE_STYLES = `
 .kl-group-thread-preview .kl-group-message:has(> .kl-social-author[hidden]) { display: none; }
 .kl-cloud .kl-group-thread-preview .kl-group-message .kl-social-avatar-button { display: flex; align-items: center; justify-content: center; grid-area: 1 / 1; width: 36px; min-width: 36px; height: 36px; min-height: 36px; margin: 3px 0 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
 .kl-cloud .kl-group-thread-preview .kl-group-message[data-own="true"] .kl-social-avatar-button { grid-area: 1 / 2; }
-.kl-cloud .kl-group-thread-preview .kl-group-message .kl-social-avatar { display: grid; grid-area: auto; flex: none; width: 32px; min-width: 32px; height: 32px; min-height: 32px; margin: 0; }
+.kl-cloud .kl-group-thread-preview .kl-group-message .kl-social-avatar { display: grid; grid-area: auto; flex: none; font-size: 11px; line-height: 1; white-space: nowrap; width: 32px; min-width: 32px; height: 32px; min-height: 32px; margin: 0; }
 .kl-cloud .kl-group-thread-preview .kl-group-message[data-grouped] .kl-social-avatar-button { display: none; }
 .kl-group-thread-preview .kl-group-message-line { grid-area: 1 / 2; width: 100%; }
 .kl-group-thread-preview .kl-group-message[data-own="true"] .kl-group-message-line { grid-area: 1 / 1; }
@@ -707,9 +708,13 @@ export const CHAT_PAGE_STYLES = `
   .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reactions > .kl-message-reaction { min-height: 40px; height: 40px; }
   .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:not(:only-child) { min-height: 40px; height: 40px; }
   .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger { opacity: 1; pointer-events: auto; }
-  .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:only-child { top: 3px; right: calc(var(--kl-action-square) + 3px); width: 28px; min-width: 28px; height: 28px; min-height: 28px; border: 0; background: transparent; opacity: 0; }
-  .kl-chat-page :is(.kl-message-row, .kl-group-message):focus-within .kl-message-reaction-trigger:only-child,
-  .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:only-child[aria-expanded="true"] { opacity: 1; }
+  .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:only-child {
+    top: 3px; inset-inline: auto calc(var(--kl-action-square) + 2px);
+    width: var(--kl-action-square); height: var(--kl-action-square); border: 0; background: transparent;
+  }
+  .kl-chat-page :is(.kl-message-row, .kl-group-message)[data-direction="outgoing"] .kl-message-reaction-trigger:only-child {
+    inset-inline: calc(var(--kl-action-square) + 2px) auto;
+  }
   .kl-panel[data-platform-preview="true"] .kl-chat-page .kl-composer { padding: 6px; }
   .kl-chat-page .kl-composer-reply > .kl-reply-cancel { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
   .kl-panel[data-platform-preview="true"] .kl-chat-page .kl-composer-row { padding: 2px; gap: 0; }
@@ -732,13 +737,16 @@ export const CHAT_PAGE_STYLES = `
   .kl-group-thread-preview .kl-group-message .kl-message-side-actions { top: 3px; right: 1px; padding: 0; border: 0; background: transparent; box-shadow: none; opacity: 1; pointer-events: auto; }
   .kl-group-thread-preview .kl-group-message[data-own="true"] .kl-message-side-actions { right: auto; left: 1px; }
   .kl-group-thread-preview .kl-group-message .kl-message-side-actions > .kl-message-action:not(.kl-message-options) { display: none; }
-  /* Reserve the outer edge for the always-visible menu, including on one-line grouped messages. */
+  /* Keep touch actions outside the bubble, including single-line grouped messages. */
+  :is(.kl-chat-page .kl-messages .kl-message-row, .kl-group-thread-preview .kl-group-message):has(.kl-message-reaction-trigger:only-child) {
+    --kl-react-space: var(--kl-action-square);
+  }
   :is(.kl-chat-page .kl-messages .kl-message-row, .kl-group-thread-preview .kl-group-message):has(.kl-message-options) {
     min-height: calc(var(--kl-action-square) + 6px);
-    padding-inline-end: calc(var(--kl-action-square) + 5px);
+    padding-inline-end: calc(var(--kl-action-square) + var(--kl-react-space, 0px) + 5px);
   }
   :is(.kl-chat-page .kl-messages .kl-message-row[data-direction="outgoing"], .kl-group-thread-preview .kl-group-message[data-own="true"]):has(.kl-message-options) {
-    padding-inline: calc(var(--kl-action-square) + 5px) 6px;
+    padding-inline: calc(var(--kl-action-square) + var(--kl-react-space, 0px) + 5px) 6px;
   }
   .kl-panel[data-platform-preview="true"] .kl-group-thread-preview .kl-group-composer { padding: 6px; }
   .kl-group-thread-preview .kl-group-compose-main { padding: 2px; gap: 0; }

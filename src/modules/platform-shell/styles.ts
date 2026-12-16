@@ -66,7 +66,7 @@ export const PLATFORM_SHELL_STYLES = `
 .kl-panel[data-platform-preview="true"] .kl-finder-trigger { display: inline-flex; width: auto; }
 .kl-panel[data-platform-preview="true"] .kl-presence-trigger { display: flex; height: 40px; min-height: 40px; border-radius: 8px; }
 .kl-panel[data-platform-preview="true"] .kl-presence-trigger-avatar { border-radius: 50%; }
-.kl-platform-rail, .kl-platform-context { min-height: 0; min-width: 0; overscroll-behavior: contain; scrollbar-width: thin; }
+.kl-platform-rail, .kl-platform-context { min-height: 0; min-width: 0; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; }
 .kl-platform-rail { display: flex; flex-direction: column; gap: 4px; padding: 8px 5px; overflow-y: auto; border-right: 1px solid var(--kl-border); background: var(--kl-bg); }
 .kl-platform-area { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 0 0 auto; gap: 4px; min-width: 0; min-height: 52px; width: 100%; padding: 6px 2px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--kl-muted); cursor: pointer; transition: background 140ms ease, color 140ms ease; }
 .kl-platform-area > .kl-icon { width: 19px; height: 19px; }
@@ -319,7 +319,7 @@ export const PLATFORM_SHELL_STYLES = `
 @container kl-panel (width <= 700px) or ((width <= 900px) and (height <= 500px)) {
   .kl-workspace { --kl-session-inset: 12px; --kl-session-control: 40px; --kl-session-small: 40px; }
 }
-.kl-platform-brand { display: grid; place-items: center; flex: none; width: calc(100% + 16px); height: 64px; align-self: center; margin: 0 0 2px; padding: 0; border: 0; border-bottom: 1px solid var(--kl-border); background: transparent; cursor: pointer; }
+.kl-platform-brand { display: grid; place-items: center; flex: none; min-width: 0; height: 64px; align-self: stretch; margin: 0 -8px 2px; padding: 0; border: 0; border-bottom: 1px solid var(--kl-border); background: transparent; cursor: pointer; }
 .kl-platform-wordmark { display: grid; grid-template-columns: max-content max-content; align-content: center; align-items: center; justify-content: start; gap: 1px 6px; flex: none; min-height: 30px; margin: 0 0 30px; padding: 0 12px; border: 0; background: transparent; font-size: 20px; text-transform: uppercase; letter-spacing: .055em; }
 .kl-platform-wordmark > span { border: 1px solid var(--kl-border); border-radius: 4px; padding: 2px 4px; color: var(--kl-muted); font-size: 8px; font-weight: 400; letter-spacing: 0; }
 .kl-platform-user-count { grid-column: 1 / -1; color: var(--kl-muted); font: 400 10px/1.4 var(--kl-font,system-ui); font-variant-numeric: tabular-nums; letter-spacing: normal; text-transform: none; white-space: nowrap; }
@@ -575,8 +575,8 @@ export const PLATFORM_SHELL_STYLES = `
   .kl-platform-options { position: static; width: 40px; height: 40px; border-inline-start: 1px solid var(--kl-border); border-radius: 0; }
   .kl-platform-options > svg { width: 18px; height: 18px; }
   .kl-platform-context-heading { order: 2; margin: 0; padding-left: 4px; flex: none; }
-  .kl-platform-links { flex: 1; width: auto; min-width: 0; padding: 6px 6px 6px 12px; scroll-padding-inline: 12px; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--kl-border-strong) transparent; }
-  .kl-platform-context[data-area="home"] > .kl-platform-links { scrollbar-width: none; }
+  .kl-platform-links { flex: 1; width: auto; min-width: 0; padding: 6px 6px 6px 12px; scroll-padding-inline: 12px; overflow-x: auto; overscroll-behavior: contain; }
+  .kl-platform-rail, .kl-platform-context, .kl-platform-links { scrollbar-width: none; }
   .kl-platform-link { padding: 6px 10px; min-height: 36px; gap: 6px; font-size: 11px; }
   .kl-platform-link > .kl-icon { flex-basis: 14px; width: 14px; height: 14px; }
   .kl-panel[data-platform-preview="true"] .kl-shell > .kl-workspace { grid-column: 1; grid-row: 3; }
@@ -783,6 +783,23 @@ export const PLATFORM_SHELL_STYLES = `
   .kl-panel[data-platform-preview="true"] .kl-shell > .kl-topbar { padding-inline: 8px; gap: 4px; }
   .kl-topbar-identity .kl-identity-avatar { display: none; }
 }
+@container kl-panel (width < 348px) and (height > 500px) {
+  .kl-panel[data-platform-preview="true"] .kl-shell { grid-template-rows: var(--kl-compact-topbar-height) auto minmax(0, 1fr) auto; }
+  .kl-panel[data-platform-preview="true"] .kl-platform-rail { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
+  .kl-platform-area { min-height: 44px; padding: 2px 0; gap: 3px; }
+  .kl-platform-area-label { font-size: 11px; }
+  .kl-platform-area[aria-current="page"]::before { display: none; }
+}
+/* Keep notifications clear of file, send and navigation controls. */
+@container kl-panel (width <= 700px) or ((width <= 900px) and (height <= 500px)) {
+  .kl-panel[data-platform-preview="true"] > .kl-toast {
+    inset-block: min(112px, 30cqh) auto; max-height: 40cqh;
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+}
+/* Compact tab rows keep touch and keyboard scrolling. */
+:host :is(.kl-mod-tabs, .kl-rooms-modes, .kl-platform-profile-tabs, .kl-ev-detail-tabs,
+  .kl-workshop-detail-tabs, .kl-sp-detail > .kl-sp-tabs, .kl-cm-manager-nav) { scrollbar-width: none; }
 /* Explicitly reset the legacy viewport-based one-pane rules for a wider addon. */
 @container kl-panel (width > 900px) or ((width > 700px) and (height > 500px)) {
   .kl-panel[data-platform-preview="true"] .kl-sidebar { display: grid; }

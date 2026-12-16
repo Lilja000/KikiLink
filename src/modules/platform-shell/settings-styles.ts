@@ -330,7 +330,7 @@ export const SETTINGS_STYLES = `
 }
 @container kl-panel (width <= 700px) or ((width <= 900px) and (height <= 500px)) {
   .kl-settings-nav-divider { display: none; }
-  .kl-panel[data-platform-preview="true"] .kl-settings-tabs { position: relative; flex: 1 1 auto; flex-direction: row; padding: 6px 6px 6px 12px; scroll-padding-inline: 12px; overflow-x: auto; overflow-y: hidden; gap: 4px; scrollbar-width: thin; scrollbar-color: var(--kl-border-strong) transparent; overscroll-behavior: contain; }
+  .kl-panel[data-platform-preview="true"] .kl-settings-tabs { position: relative; flex: 1 1 auto; flex-direction: row; padding: 6px 6px 6px 12px; scroll-padding-inline: 12px; overflow-x: auto; overflow-y: hidden; gap: 4px; scrollbar-width: none; overscroll-behavior: contain; }
   .kl-panel[data-platform-preview="true"] .kl-settings-tab { width: auto; min-height: 36px; padding: 0 10px; gap: 6px; font-size: var(--kl-type-sm); white-space: nowrap; }
   .kl-settings-tab-icon { width: 14px; height: 14px; }
   .kl-panel[data-platform-preview="true"] .kl-settings-panel { padding: 12px 12px 24px; }
