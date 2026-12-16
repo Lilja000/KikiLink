@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.17",
+    "date": "2026-12-16",
+    "title": "More chat reactions and clearer window controls",
+    "summary": "Direct and Groups now use the same emoji picker as Feed.",
+    "highlights": [
+      "Find all 20 Feed emoji in the same order in chat, plus 🌸 on Cloud servers that support multiple reactions.",
+      "The Feed picker opens above or below the button to keep the first and last rows in reach.",
+      "The icons next to Close are centered. Select the outward arrows to fill the window and the inward arrows to restore it."
+    ]
+  },
+  {
     "version": "2.0.16",
     "date": "2026-12-16",
     "title": "Larger text and a full-window view",

@@ -7,12 +7,10 @@ import { kikiIcon } from "../modules/link-chat/icons";
 import { ContentDialog } from "../modules/link-chat/content-dialog";
 import { fitPanelDialog } from "../modules/platform-shell/panel-dialog-layout";
 import { ShellActionMenu } from "../modules/platform-shell/action-menu";
-import reactions from "../../cloud/shared/feed-reactions.json";
+import { bindReactionGrid, bindReactionTrigger, chatReactions, feedReactions, reactionButton } from "./reaction-picker";
 
 let pickerSerial = 0;
-const blossom = { id: "blossom", emoji: "🌸", label: "Blossom" };
-const catalog = new Map([...reactions, blossom].map(item => [item.id, item]));
-const chatChoices = ["heart", "sparkles", "blossom", "laugh", "clap", "hug"].map(id => catalog.get(id)!);
+const catalog = new Map(chatReactions.map(item => [item.id, item]));
 type ReactionWrite = { reaction: string | null; selected?: boolean; revision: number; recoveryGeneration?: string };
 interface Reactor { memberNumber: number; displayName: string; reactions: string[] }
 
@@ -51,9 +49,7 @@ export class MessageReactions {
     if (this.#picker) {
       this.#picker.element.id = `kl-message-reaction-menu-${++pickerSerial}`;
       this.#picker.element.classList.add("kl-message-reaction-menu");
-      this.#picker.element.addEventListener("click", event => {
-        if (!this.#picker?.element.open) event.stopImmediatePropagation();
-      }, true);
+      this.#picker.element.setAttribute("role", "dialog");
     }
     this.#unsubscribe = client.subscribe((kind, cause) => {
       const invalidate = ["session", "profiles-cleared", "relationships"].includes(kind) ||
@@ -151,7 +147,7 @@ export class MessageReactions {
     const state = bound.state;
     if (!state?.available) return;
     const peer = state.counts.find(row => row.count > (row.reaction === state.mine ? 1 : 0))?.reaction;
-    const emoji = (id: string | null | undefined) => reactions.find(entry => entry.id === id)?.emoji ?? null;
+    const emoji = (id: string | null | undefined) => id ? catalog.get(id)?.emoji ?? null : null;
     return { mine: emoji(state.mine), peer: emoji(peer) };
   }
   refreshControls(): void {
@@ -269,7 +265,7 @@ export class MessageReactions {
   #closePicker(restoreFocus = false): void {
     this.#pickerToken++; this.#picker?.close(restoreFocus); this.#picker?.element.replaceChildren(); this.#pickerBinding = undefined;
   }
-  #openPicker(b: Binding, anchor: HTMLButtonElement): void {
+  #openPicker(b: Binding, anchor: HTMLButtonElement): HTMLElement | undefined {
     const picker = this.#picker, state = b.state;
     if (this.options.canReact?.() === false || !picker || !state?.available || b.pending || anchor.disabled || !this.#active || this.#closed || !this.client.connected || !this.options.enabled() || !this.container.contains(b.root)) return;
     if (picker.element.open && this.#pickerBinding === b) { this.#closePicker(true); return; }
@@ -280,21 +276,21 @@ export class MessageReactions {
     const root = anchor.getRootNode();
     const host = anchor.closest(".kl-panel") ?? anchor.closest(".kl-cloud") ?? (root instanceof ShadowRoot ? root : anchor.ownerDocument.body);
     host.append(picker.element);
-    const options = this.#multiple() && Array.isArray(state.mineReactions) ? chatChoices : reactions;
-    picker.open(anchor, "Choose a reaction", options.map(r => ({
-      label: r.emoji, checked: this.#selected(state, r.id),
-      run: () => {
-        if (!current()) return;
-        this.#toggle(b, state, r.id);
-      },
-    })), undefined, true, false);
-    [...picker.element.querySelectorAll<HTMLButtonElement>("button")].forEach((button, index) => {
-      button.classList.add("kl-message-reaction-choice");
-      button.setAttribute("aria-label", options[index]!.label); button.title = options[index]!.label;
-      button.addEventListener("click", event => {
-        if (!current() || !picker.element.open) { event.preventDefault(); event.stopImmediatePropagation(); }
-      }, true);
-    });
+    const options = this.#multiple() && Array.isArray(state.mineReactions) ? chatReactions : feedReactions;
+    const grid = element("div");
+    for (const item of options) {
+      const button = reactionButton(element("button", { type: "button", className: "kl-message-reaction-choice" }),
+        item, this.#selected(state, item.id));
+      button.addEventListener("click", () => {
+        if (!current() || !picker.element.open || !picker.element.contains(button) || !this.client.connected) return;
+        picker.close();
+        this.#toggle(b, state, item.id);
+      });
+      grid.append(button);
+    }
+    bindReactionGrid(grid);
+    picker.open(anchor, "Choose a reaction", grid, undefined, false, false);
+    return grid;
   }
   #render(b: Binding): void {
     const state = b.state,action=this.options.channel?.actions.get(`${this.options.base}/messages/${b.id}/reaction`)??this.options.group?.actions.get(`${this.options.base}/messages/${b.id}/reaction`);
@@ -330,22 +326,38 @@ export class MessageReactions {
       if (this.#picker) {
         const trigger = element("button", { type: "button", className: "kl-message-reaction-trigger", title: "Add reaction", ariaLabel: "Add reaction" }, kikiIcon("add-reaction"));
         trigger.disabled = readOnly || b.pending || !!action?.pending || !!action?.held;
-        trigger.setAttribute("aria-haspopup", "menu"); trigger.setAttribute("aria-expanded", "false");
-        trigger.addEventListener("click", () => this.#openPicker(b, trigger)); b.root.append(trigger);
+        trigger.setAttribute("aria-haspopup", "dialog");
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.addEventListener("click", () => this.#openPicker(b, trigger));
+        bindReactionTrigger(trigger, () => this.#openPicker(b, trigger));
+        b.root.append(trigger);
         popupTrigger = trigger;
       } else {
-      const menu = element("details", { className: "kl-message-reaction-picker" });
-      const summary = element("summary", { title: "Add reaction", ariaLabel: "Add reaction" }, kikiIcon("emoji"));
-      summary.addEventListener("click", event => { if (readOnly || b.pending||action?.pending||action?.held) event.preventDefault(); });
-      summary.setAttribute("aria-disabled", String(readOnly || b.pending||!!action?.pending||!!action?.held));
-      const choices = element("div", { className: "kl-message-reaction-choices", role: "group", ariaLabel: "Choose a reaction" });
-      for (const r of reactions) {
-        const choice = button(r.label, r.emoji, () => { this.#toggle(b, state, r.id); });
-        choice.setAttribute("aria-pressed", String(state.mine === r.id)); choices.append(choice);
-      }
-      menu.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); menu.open = false; summary.focus(); } });
-      menu.addEventListener("toggle", () => { if (menu.open) choices.scrollIntoView?.({ block: "nearest" }); });
-      menu.open = wasOpen; menu.append(summary, choices); b.root.append(menu);
+        const menu = element("details", { className: "kl-message-reaction-picker" });
+        const summary = element("summary", { title: "Add reaction", ariaLabel: "Add reaction" }, kikiIcon("add-reaction"));
+        const disabled = readOnly || b.pending || !!action?.pending || !!action?.held;
+        summary.addEventListener("click", event => { if (disabled) event.preventDefault(); });
+        summary.setAttribute("aria-disabled", String(disabled));
+        const grid = element("div");
+        for (const item of feedReactions) {
+          const choice = reactionButton(element("button", { type: "button" }), item, state.mine === item.id);
+          choice.disabled = disabled;
+          choice.addEventListener("click", () => {
+            if (!choice.isConnected || choice.disabled) return;
+            menu.open = false;
+            this.#toggle(b, state, item.id);
+          });
+          grid.append(choice);
+        }
+        bindReactionGrid(grid);
+        bindReactionTrigger(summary, () => { menu.open = true; return grid; });
+        menu.addEventListener("keydown", event => {
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); menu.open = false; summary.focus(); }
+        });
+        menu.addEventListener("toggle", () => { if (menu.open) grid.scrollIntoView?.({ block: "nearest" }); });
+        menu.open = wasOpen && !disabled;
+        menu.append(summary, grid);
+        b.root.append(menu);
       }
     }
     if(b.error){

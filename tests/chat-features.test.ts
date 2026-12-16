@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudClient } from "../src/cloud/client";
 import { MessageReactions } from "../src/cloud/message-reactions";
+import feedReactions from "../cloud/shared/feed-reactions.json";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -54,9 +55,15 @@ it.each(["direct", "group"] as const)("opens %s reactions before counts arrive a
   const host = document.createElement("article");
   document.body.append(host);
   const id = crypto.randomUUID();
-  const state = { available: true, messageId: id, counts: [], mine: null, mineReactions: [], revision: 0 };
-  const request = vi.fn(async (method: string, _path: string, _body: unknown) =>
-    method === "POST" ? { items: [state] } : { ...state, revision: 1, mineReactions: ["heart"], counts: [{ reaction: "heart", count: 1 }] });
+  let state = { available: true, messageId: id, counts: [] as { reaction: string; count: number }[],
+    mine: null, mineReactions: [] as string[], revision: 0 };
+  const request = vi.fn(async (method: string, _path: string, body: { reaction: string; selected: boolean }) => {
+    if (method === "POST") return { items: [state] };
+    const mineReactions = body.selected ? [body.reaction] : [];
+    state = { ...state, revision: state.revision + 1, mineReactions,
+      counts: mineReactions.map(reaction => ({ reaction, count: 1 })) };
+    return state;
+  });
   const client = { connected: true, subscribe: () => () => {}, request } as unknown as CloudClient;
   const base = kind === "direct" ? "/v1/direct" : "/v1/conversations/" + crypto.randomUUID();
   const reactions = new MessageReactions(client, document.body, {
@@ -67,13 +74,30 @@ it.each(["direct", "group"] as const)("opens %s reactions before counts arrive a
     expect(reactions.canOpen(host)).toBe(true);
     expect(reactions.messageIdFor(host)).toBe(id);
     await reactions.openFor(host);
-    const choice = document.querySelector<HTMLButtonElement>('.kl-message-reaction-choice[aria-label="Love"]');
-    expect(choice).toBeTruthy();
-    choice!.click();
+    const choices = [...document.querySelectorAll<HTMLButtonElement>(".kl-message-reaction-menu[open] .kl-reaction-choices > .kl-reaction")];
+    expect(choices.map(button => button.dataset.reaction)).toEqual([...feedReactions.map(item => item.id), "blossom"]);
+    expect(choices.map(button => button.textContent)).toEqual([...feedReactions.map(item => item.emoji), "🌸"]);
+    const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    press("ArrowDown");
+    expect(document.activeElement).toBe(choices[4]);
+    press("End");
+    expect(document.activeElement).toBe(choices.at(-1));
+    press("Escape");
+    expect(document.activeElement).toBe(host.querySelector(".kl-message-reaction-trigger"));
+    press("ArrowDown");
+    const fire = () => document.querySelector<HTMLButtonElement>('.kl-message-reaction-menu[open] [data-reaction="fire"]')!;
+    fire().click();
     await vi.advanceTimersByTimeAsync(1);
     expect(request).toHaveBeenLastCalledWith("PUT", base + "/messages/" + id + "/reaction",
-      { reaction: "heart", selected: true, revision: 0 });
+      { reaction: "fire", selected: true, revision: 0 });
     expect(host.querySelector(".kl-message-reaction")?.getAttribute("aria-pressed")).toBe("true");
+    await reactions.openFor(host);
+    expect(fire().getAttribute("aria-pressed")).toBe("true");
+    fire().click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenLastCalledWith("PUT", base + "/messages/" + id + "/reaction",
+      { reaction: "fire", selected: false, revision: 1 });
+    expect(host.querySelector(".kl-message-reaction")).toBeNull();
     host.remove();
     expect(reactions.canOpen(host)).toBe(false);
   } finally { reactions.destroy(); }

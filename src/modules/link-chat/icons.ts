@@ -161,11 +161,8 @@ const ICONS: Record<KikiLinkIconName, readonly Shape[]> = {
     ["line", { x1: "5.5", y1: "5.5", x2: "18.5", y2: "18.5" }],
     ["line", { x1: "18.5", y1: "5.5", x2: "5.5", y2: "18.5" }],
   ],
-  maximize: [["rect", { x: "4.5", y: "4.5", width: "15", height: "15", rx: "2" }]],
-  restore: [
-    ["rect", { x: "4", y: "8", width: "12", height: "12", rx: "2" }],
-    ["path", { d: "M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2" }],
-  ],
+  maximize: [["path", { d: "M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5" }]],
+  restore: [["path", { d: "M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6" }]],
   copy: [
     ["rect", { x: "8", y: "7.5", width: "11.5", height: "12", rx: "2.2" }],
     ["path", { d: "M16 7.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v7.1A2.2 2.2 0 0 0 6.7 16H8" }],

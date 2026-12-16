@@ -423,7 +423,7 @@ export const CHAT_PAGE_STYLES = `
   min-width: 28px;
   height: 26px;
   min-height: 26px;
-  padding: 3px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -432,7 +432,7 @@ export const CHAT_PAGE_STYLES = `
   opacity: 0;
   pointer-events: none;
 }
-.kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger .kl-icon { width: 13px; height: 13px; }
+.kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger .kl-icon { width: 21px; height: 21px; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reactions:has(> .kl-message-reaction-trigger:only-child) { height: 0; min-height: 0; margin: 0; }
 .kl-chat-page :is(.kl-message-row, .kl-group-message) .kl-message-reaction-trigger:only-child { position: absolute; top: -8px; right: 72px; z-index: 3; width: 32px; min-width: 32px; height: 32px; min-height: 32px; border-color: var(--kl-border); background: var(--kl-surface-2); }
 .kl-chat-page :is(.kl-message-row, .kl-group-message)[data-direction="outgoing"] .kl-message-reaction-trigger:only-child { inset-inline: 72px auto; }
@@ -833,15 +833,14 @@ export const CHAT_PAGE_STYLES = `
   .kl-chat-options-menu > :is(.kl-shell-menu-item, button[role="menuitem"]),
   .kl-chat-emoji-grid > .kl-shell-menu-item { min-height: 40px; }
 }
-.kl-message-reaction-menu.kl-chat-options-menu { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; padding: 8px; }
-.kl-message-reaction-menu.kl-chat-options-menu[open] { display: grid; }
-.kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item { display: inline-flex; justify-content: center; min-width: 32px; min-height: 36px; height: 36px; padding: 4px; border: 1px solid var(--kl-border); border-radius: 6px; background: transparent; }
-.kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item > span { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; font: 18px/1 "KikiLink Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
-.kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item:is(:hover, :focus-visible) { border-color: var(--kl-border-strong); background: var(--kl-surface-hover); }
-.kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item[aria-checked="true"] { border-color: color-mix(in srgb, var(--kl-accent) 38%, transparent); background: color-mix(in srgb, var(--kl-accent) 9%, transparent); }
-.kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item[aria-checked="true"]::after { content: none; }
-@container kl-panel (width <= 700px) or ((width <= 900px) and (height <= 500px)) {
-  .kl-message-reaction-menu.kl-chat-options-menu > .kl-shell-menu-item { min-height: 40px; height: 40px; }
+.kl-shell-menu.kl-message-reaction-menu {
+  width: max-content;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
 }
 
 .kl-dialog.kl-content-dialog:has(.kl-thread-context) {
