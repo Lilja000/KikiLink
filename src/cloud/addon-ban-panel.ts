@@ -21,7 +21,7 @@ export class AddonBanPanel {
     this.#status.setAttribute("role", "status");
     this.element.append(element("header", { className: "kl-mod-header" },
       element("div", {}, element("h1", { text: "Addon bans" }),
-        note("Restrict access to all of KikiLink for a BC member."))), this.#status, this.#body);
+        note("Manage access to KikiLink and review ban appeals."))), this.#status, this.#body);
   }
   show(): void {
     if (this.#controller || this.client.memberNumber !== 72385) return;
@@ -84,9 +84,11 @@ export class AddonBanPanel {
       element("h3", { text: "Active bans" }), list);
     void this.#load<Page>(`${route}?after=${after}`, page => {
       for (const { memberNumber, ban } of page.items) {
+        const pending = ban.appeal?.declinedAt === null;
         list.append(element("article", { className: "kl-mod-row" }, element("div", { className: "kl-mod-main" },
-          element("h3", { text: `#${memberNumber}` }), note(banDuration(ban)), element("p", { text: ban.reason })),
-          button("Review", () => this.#lookup(memberNumber))));
+          element("h3", { text: `#${memberNumber}` }), note(banDuration(ban)), element("p", { text: ban.reason }),
+          ban.appeal && !pending ? note("Appeal declined") : null),
+          button(pending ? "Review appeal" : "Review", () => this.#lookup(memberNumber), pending)));
       }
       if (!page.items.length) list.append(note("No active bans on this page."));
       if (after) list.append(button("First page", () => this.#list()));
@@ -99,13 +101,15 @@ export class AddonBanPanel {
     const heading = element("h3", { text: label });
     const back = button("All bans", () => this.#list());
     const controls = element("div", { className: "kl-mod-actions" });
-    const confirm = (change: object, title: string, reason: string, duration: string) => {
+    const confirm = (change: { action: "ban" | "unban" | "uphold"; durationMinutes?: number | null; reason?: string },
+      title: string, reason: string, duration: string) => {
       const original = [...this.#body.children];
       const save = button(title, () => {
         if (!this.#body.contains(save)) return;
         void this.#load<Target>(`${route}/${number}`, result => {
           this.#detail(result);
-          this.#status.textContent = result.ban ? `Banned #${number}.` : `Unbanned #${number}.`;
+          this.#status.textContent = change.action === "uphold" ? `Appeal declined for #${number}.`
+            : result.ban ? `Banned #${number}.` : `Unbanned #${number}.`;
         }, { ...change, revision: target.revision });
       }, true);
       this.#body.replaceChildren(element("h3", { text: `${title} · ${label}` }),
@@ -117,9 +121,20 @@ export class AddonBanPanel {
     };
     const ban = target.ban;
     if (ban) {
-      controls.append(back, button("Unban…", () => confirm({ action: "unban" },
+      controls.append(back);
+      this.#body.replaceChildren(heading, note(banDuration(ban)), element("p", { className: "kl-mod-copy", text: ban.reason }));
+      const appeal = ban.appeal;
+      if (appeal) {
+        const pending = appeal.declinedAt === null;
+        this.#body.append(element("h3", { text: pending ? "Ban appeal" : "Appeal declined" }),
+          note(new Date(appeal.submittedAt).toLocaleString()),
+          element("p", { className: "kl-mod-copy", text: appeal.message }));
+        if (pending) controls.append(button("Decline appeal…", () => confirm({ action: "uphold" },
+          "Confirm decline", appeal.message, "The ban will stay in effect. The member will see your decision.")));
+      }
+      controls.append(button("Unban…", () => confirm({ action: "unban" },
         "Confirm unban", ban.reason, banDuration(ban)), true));
-      this.#body.replaceChildren(heading, note(banDuration(ban)), element("p", { className: "kl-mod-copy", text: ban.reason }), controls);
+      this.#body.append(controls);
       return;
     }
 

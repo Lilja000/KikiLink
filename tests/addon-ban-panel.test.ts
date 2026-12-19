@@ -26,6 +26,32 @@ it("does not fetch or expose controls for another member", () => {
   expect(panel.element.querySelector("input")).toBeNull();
 });
 
+it("shows a pending appeal to the owner and confirms the decision against the reviewed ban", async () => {
+  const { request, panel, control } = setup();
+  await Promise.resolve();
+  const appeal = { message: "Please review <img src=x>", submittedAt: 2000, declinedAt: null };
+  const ban = { reason: "Spam", issuedAt: 1000, expiresAt: null, appeal };
+  const target = { memberNumber: 101, displayName: "Alex", revision: "v1", ban };
+  request.mockReset().mockResolvedValueOnce({ items: [target], next: null }).mockResolvedValueOnce(target);
+  control("Refresh").click();
+  await Promise.resolve();
+  control("Review appeal").click();
+  await Promise.resolve();
+  expect(panel.element.textContent).toContain(appeal.message);
+  expect(panel.element.querySelector("img")).toBeNull();
+  control("Decline appeal…").click();
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockResolvedValueOnce({ ...target, ban: { ...ban, appeal: { ...appeal, declinedAt: 3000 } } });
+  control("Confirm decline").click();
+  await Promise.resolve();
+  expect(request.mock.calls[2]!.slice(0, 3)).toEqual(["PUT", "/v1/admin/addon-bans/101",
+    { action: "uphold", revision: "v1" }]);
+  expect(panel.element.textContent).toContain("Appeal declined for #101");
+  expect(panel.element.textContent).not.toContain("Decline appeal…");
+  expect(control("Unban…")).toBeDefined();
+  panel.hide();
+});
+
 it.each([["60", 120], ["0", null]] as const)("reviews the member and reason before saving and unbanning (%s)", async (unit, durationMinutes) => {
   const { request, control, panel } = setup();
   await Promise.resolve();

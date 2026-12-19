@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.19",
+    "date": "2026-12-19",
+    "title": "Access notice and launcher",
+    "summary": "The access notice follows your KikiLink theme and text size.",
+    "highlights": [
+      "The notice shows the reason, duration and local end time separately.",
+      "Use Appeal ban to ask the administrator for a review through Cloud. Check the notice for the decision.",
+      "Drag the KikiLink icon with a mouse, touch or pen even when access is restricted. Its position is saved on this device."
+    ]
+  },
+  {
     "version": "2.0.18",
     "date": "2026-12-19",
     "title": "KikiLink access and moderation",

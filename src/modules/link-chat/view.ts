@@ -261,6 +261,8 @@ import { kikiIcon, type KikiLinkIconName } from "./icons";
 import { DEFAULT_ROOM_BADGE_POSITION, RoomBlossomBadge } from "./blossom";
 import { openLayoutPositionEditor } from "./layout-position-editor";
 import { blossomImageForMember, isGoldBlossomMember } from "./blossom-identity";
+import { LauncherControl } from "./launcher-control";
+import { applyWindowTheme, kikiEmblem } from "./window-theme";
 import { LauncherMenu, notificationsAreMuted } from "./launcher-menu";
 import { KIKILINK_NEWS } from "./news";
 import {
@@ -2014,8 +2016,6 @@ export class LinkChatView {
   #archiveReadError="";
   readonly #archivedCount = countBadge();
   readonly #directArchiveNotice=element("div",{className:"kl-cloud-status kl-chat-archive-footer"});
-  #ignoreLauncherClick = false;
-  #launcherHoldTimer: ReturnType<typeof setTimeout> | undefined;
   #notificationResumeTimer: ReturnType<typeof setTimeout> | undefined;
   #conversationMuteTimer: ReturnType<typeof setTimeout> | undefined;
   #settingsReturnView: PrimaryWorkspaceView = "home";
@@ -2050,16 +2050,7 @@ export class LinkChatView {
   #roomMusicUploadController: AbortController | undefined;
   #roomMusicUploadBackground = false;
   #musicAddUploadController: AbortController | undefined;
-  #launcherDrag:
-    | {
-        pointerId: number;
-        startX: number;
-        startY: number;
-        startLeft: number;
-        startTop: number;
-        moved: boolean;
-      }
-    | undefined;
+  #launcherControl: LauncherControl | undefined;
   #panelDrag:
     | {
         pointerId: number;
@@ -2070,7 +2061,6 @@ export class LinkChatView {
         moved: boolean;
       }
     | undefined;
-  #suppressLauncherClickUntil = 0;
   #presenceUnsubscribe: (() => void) | undefined;
   #settingsUnsubscribe: (() => void) | undefined;
   #settingsRecovery: SettingsRecoveryPanel | undefined;
@@ -2215,7 +2205,7 @@ export class LinkChatView {
   };
 
   readonly #handleViewportResize = (): void => {
-    this.#positionLauncher();
+    this.#launcherControl?.position();
     this.#positionPanel();
     this.#updateSettingsTabOrientation();
     this.#closeProfileMenu();
@@ -2595,7 +2585,7 @@ export class LinkChatView {
     });
     this.#startRemoteImageVisibilityObserver();
     this.#roomBadge.mount();
-    this.#positionLauncher();
+    this.#launcherControl?.position();
     this.#positionPanel();
     window.addEventListener("resize", this.#handleViewportResize);
     if (this.#platformUi && typeof ResizeObserver === "function") {
@@ -2745,7 +2735,8 @@ export class LinkChatView {
     this.#cloudSync?.destroy();
     this.#cloud?.destroy();
     this.#mounted = false;
-    this.#cancelLauncherHold();
+    this.#launcherControl?.destroy();
+    this.#launcherControl = undefined;
     this.#launcherMenu.destroy();
     this.#shellMenu?.destroy();
     this.#peopleFriendMenu?.destroy();
@@ -3228,33 +3219,19 @@ export class LinkChatView {
 
   #buildLauncher(): void {
     this.#badge.hidden = true;
-    const orbit = element("img", { className: "kl-launcher-emblem", src: KIKILINK_ORBIT_DATA_URL, alt: "" });
-    orbit.draggable = false;
-    this.#launcher.append(orbit, this.#badge);
-    this.#launcher.setAttribute("aria-expanded", "false");
-    this.#launcher.addEventListener("click", () => {
-      if (this.#ignoreLauncherClick) { this.#ignoreLauncherClick = false; return; }
-      if (Date.now() < this.#suppressLauncherClickUntil) return;
-      if (this.#panel.hidden) void this.open();
-      else this.close();
-    });
-    this.#launcher.addEventListener("pointerdown", (event) => this.#startLauncherDrag(event));
-    this.#launcher.addEventListener("pointermove", (event) => this.#moveLauncher(event));
-    this.#launcher.addEventListener("pointerup", (event) => this.#finishLauncherDrag(event));
-    this.#launcher.addEventListener("pointercancel", (event) => this.#cancelLauncherDrag(event));
-    this.#launcher.addEventListener("lostpointercapture", (event) => this.#cancelLauncherDrag(event));
-    this.#launcher.setAttribute("aria-haspopup", "dialog");
-    this.#launcher.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      this.#cancelLauncherHold();
-      if (this.#launcherDrag?.moved) return;
-      this.#launcherMenu.open(this.#launcher);
-    });
-    this.#launcher.addEventListener("keydown", (event) => {
-      if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
-        event.preventDefault();
-        this.#launcherMenu.open(this.#launcher);
-      }
+    this.#launcher.append(this.#badge);
+    this.#launcherControl = new LauncherControl(this.#launcher, {
+      layout: () => this.settings.getSection("ui"),
+      sideChanged: side => { this.#panel.dataset.side = side; },
+      save: (position, side) => this.settings.update(draft => {
+        draft.ui.launcherPosition = position;
+        draft.ui.launcherSide = side;
+      }),
+      toggle: () => {
+        if (this.#panel.hidden) void this.open();
+        else this.close();
+      },
+      menu: () => this.#launcherMenu.open(this.#launcher),
     });
   }
 
@@ -3271,7 +3248,7 @@ export class LinkChatView {
     const brand = element(
       "div",
       { className: "kl-brand" },
-      this.#emblem("kl-brand-emblem"),
+      kikiEmblem("kl-brand-emblem"),
       element(
         "div",
         { className: "kl-brand-copy" },
@@ -3551,7 +3528,7 @@ export class LinkChatView {
     }
     const shell = element("div", { className: "kl-shell" }, this.#platformShell?.primary ?? this.#featureNav, this.#platformShell?.secondary, this.#workspace);
     if (this.#platformShell) {
-      this.#platformShell.brand.append(this.#emblem("kl-brand-emblem"));
+      this.#platformShell.brand.append(kikiEmblem("kl-brand-emblem"));
       shell.prepend(topbar); this.#panel.append(shell); this.#syncShellConnection();
     } else this.#panel.append(topbar, shell);
     if (this.#cloud) {
@@ -4469,7 +4446,7 @@ export class LinkChatView {
     const homeMark = element(
       "div",
       { className: "kl-home-mark" },
-      this.#emblem("kl-home-emblem"),
+      kikiEmblem("kl-home-emblem"),
       element("span", { className: "kl-home-orbit" }),
     );
     homeMark.setAttribute("aria-hidden", "true");
@@ -6108,7 +6085,7 @@ export class LinkChatView {
       element(
         "div",
         { className: "kl-about-brand" },
-        this.#emblem("kl-about-emblem"),
+        kikiEmblem("kl-about-emblem"),
         element(
           "div",
           {},
@@ -6426,7 +6403,7 @@ export class LinkChatView {
         link.replaceChildren(label, kikiIcon("external"));
         aboutLinks.append(link);
       }
-      const brand = element("div", { className: "kl-data-about-brand" }, this.#emblem("kl-data-about-emblem"),
+      const brand = element("div", { className: "kl-data-about-brand" }, kikiEmblem("kl-data-about-emblem"),
         element("div", {}, element("strong", { text: "KikiLink" }), element("small", { text: `By Kiki · ${this.version}` })));
       const extras = element("div", { className: "kl-data-extra-tools" }, this.#settingsRecovery.element, this.#deviceDataExport.element,
         element("details", { className: "kl-settings-disclosure" }, element("summary", { text: "Account and build details" }),
@@ -20821,120 +20798,11 @@ export class LinkChatView {
   }
 
   #applyTheme(settings: KikiLinkSettings): void {
-    this.#host.style.setProperty("--kl-launcher-size", `${settings.ui.launcherSize}px`);
-    this.#host.style.setProperty("--kl-accent", settings.ui.accent);
-    this.#host.style.setProperty("--kl-accent-strong", settings.ui.accent);
-    this.#host.style.setProperty("--kl-accent-foreground", readableForeground(settings.ui.accent));
-    this.#host.dataset.theme = settings.ui.theme;
-    const palette=settings.ui.workshopPalette;
-    // A Workshop palette is dark-only; Light/Follow device retain their native tokens.
-    for(const name of ['--kl-bg','--kl-panel-bg','--kl-surface','--kl-surface-2','--kl-input-bg','--kl-composer-bg','--kl-panel-art'])this.#host.style.removeProperty(name);
-    if(palette&&settings.ui.theme==='dark'){
-      for(const name of ['--kl-bg','--kl-panel-bg','--kl-input-bg','--kl-composer-bg'])this.#host.style.setProperty(name,palette.primary);
-      this.#host.style.setProperty('--kl-surface',palette.primary);this.#host.style.setProperty('--kl-surface-2',palette.secondary);this.#host.style.setProperty('--kl-panel-art','none');
-    }
+    applyWindowTheme(this.#host, settings.ui);
+    const palette = settings.ui.workshopPalette;
     if(this.#restoreWorkshopPalette){this.#restoreWorkshopPalette.hidden=!palette;this.#restoreWorkshopPalette.textContent=palette?`Restore original palette · ${palette.label}`:'Restore original palette';}
-    this.#host.dataset.density = settings.ui.density;
-    this.#host.dataset.textScale = settings.ui.textScale;
-    this.#host.dataset.homeLayout = settings.ui.homeLayout;
-    this.#host.dataset.reducedMotion = String(settings.ui.reducedMotion);
     if (settings.ui.reducedMotion) this.#cancelPageAnimation();
-    this.#launcher.dataset.side = settings.ui.launcherSide;
-    this.#panel.dataset.side = settings.ui.launcherSide;
-    if (this.#host.isConnected) this.#positionLauncher();
-  }
-
-  #startLauncherDrag(event: PointerEvent): void {
-    if (event.button !== 0 || this.#launcherDrag) return;
-    this.#ignoreLauncherClick = false;
-    this.#cancelLauncherHold();
-    // A mouse may pause before dragging; its menu belongs to right-click.
-    if (event.pointerType === "touch" || event.pointerType === "pen") {
-      this.#launcherHoldTimer = setTimeout(() => {
-        this.#launcherHoldTimer = undefined;
-        if (!this.#mounted || !this.#launcherDrag || this.#launcherDrag.moved) return;
-        this.#launcherDrag = undefined;
-        this.#ignoreLauncherClick = true;
-        this.#suppressLauncherClickUntil = Date.now() + 800;
-        try { this.#launcher.releasePointerCapture(event.pointerId); } catch { /* already released */ }
-        this.#launcherMenu.open(this.#launcher);
-      }, 520);
-    }
-    const rect = this.#launcher.getBoundingClientRect();
-    this.#launcherDrag = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      startLeft: rect.left,
-      startTop: rect.top,
-      moved: false,
-    };
-    try {
-      this.#launcher.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is an enhancement; document-level pointer delivery still works without it.
-    }
-  }
-
-  #moveLauncher(event: PointerEvent): void {
-    const drag = this.#launcherDrag;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    const deltaX = event.clientX - drag.startX;
-    const deltaY = event.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(deltaX, deltaY) < 5) return;
-
-    drag.moved = true;
-    this.#cancelLauncherHold();
-    event.preventDefault();
-    this.#launcher.dataset.dragging = "true";
-    this.#placeLauncher(drag.startLeft + deltaX, drag.startTop + deltaY);
-  }
-
-  #finishLauncherDrag(event: PointerEvent): void {
-    const drag = this.#launcherDrag;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    this.#cancelLauncherHold();
-    this.#launcherDrag = undefined;
-    this.#launcher.dataset.dragging = "false";
-    try {
-      this.#launcher.releasePointerCapture(event.pointerId);
-    } catch {
-      // The pointer may already have been released by the browser.
-    }
-
-    if (!drag.moved) return;
-    this.#saveLauncherPosition();
-    this.#suppressLauncherClickUntil = Date.now() + 500;
-  }
-
-  #cancelLauncherDrag(event: PointerEvent): void {
-    if (!this.#launcherDrag || this.#launcherDrag.pointerId !== event.pointerId) return;
-    this.#cancelLauncherHold();
-    this.#launcherDrag = undefined;
-    this.#launcher.dataset.dragging = "false";
-    this.#positionLauncher();
-  }
-
-  #placeLauncher(left: number, top: number): void {
-    const width = this.#launcher.offsetWidth || 58;
-    const height = this.#launcher.offsetHeight || 58;
-    const maxLeft = Math.max(0, window.innerWidth - width);
-    const maxTop = Math.max(0, window.innerHeight - height);
-    const safeLeft = clamp(left, 0, maxLeft);
-    const safeTop = clamp(top, 0, maxTop);
-    const side = safeLeft + width / 2 < window.innerWidth / 2 ? "left" : "right";
-
-    this.#launcher.style.left = `${Math.round(safeLeft)}px`;
-    this.#launcher.style.top = `${Math.round(safeTop)}px`;
-    this.#launcher.style.right = "auto";
-    this.#launcher.style.bottom = "auto";
-    this.#launcher.dataset.side = side;
-    this.#panel.dataset.side = side;
-  }
-
-  #cancelLauncherHold(): void {
-    if (this.#launcherHoldTimer !== undefined) clearTimeout(this.#launcherHoldTimer);
-    this.#launcherHoldTimer = undefined;
+    if (this.#host.isConnected) this.#launcherControl?.position();
   }
 
   #notificationsMuted(): boolean {
@@ -21076,39 +20944,6 @@ export class LinkChatView {
         if (this.#mounted) { this.#syncNotificationState(); void this.#updateUnreadBadge(false); }
       }, Math.min(next - Date.now() + 1, 2_147_483_647));
     }
-  }
-
-  #saveLauncherPosition(): void {
-    const rect = this.#launcher.getBoundingClientRect();
-    const maxLeft = Math.max(0, window.innerWidth - rect.width);
-    const maxTop = Math.max(0, window.innerHeight - rect.height);
-    const x = maxLeft === 0 ? 0.5 : clamp(rect.left / maxLeft, 0, 1);
-    const y = maxTop === 0 ? 0.5 : clamp(rect.top / maxTop, 0, 1);
-    const launcherSide = rect.left + rect.width / 2 < window.innerWidth / 2 ? "left" : "right";
-    this.settings.update((draft) => {
-      draft.ui.launcherPosition = { x, y };
-      draft.ui.launcherSide = launcherSide;
-    });
-  }
-
-  #positionLauncher(): void {
-    const ui = this.settings.getSection("ui");
-    if (!ui.launcherPosition) {
-      this.#launcher.style.removeProperty("left");
-      this.#launcher.style.removeProperty("top");
-      this.#launcher.style.removeProperty("right");
-      this.#launcher.style.removeProperty("bottom");
-      this.#launcher.dataset.side = ui.launcherSide;
-      this.#panel.dataset.side = ui.launcherSide;
-      return;
-    }
-
-    const width = this.#launcher.offsetWidth || 58;
-    const height = this.#launcher.offsetHeight || 58;
-    this.#placeLauncher(
-      ui.launcherPosition.x * Math.max(0, window.innerWidth - width),
-      ui.launcherPosition.y * Math.max(0, window.innerHeight - height),
-    );
   }
 
   #startPanelDrag(event: PointerEvent): void {
@@ -21258,15 +21093,6 @@ export class LinkChatView {
     const list = this.#chatLayout.querySelector<HTMLElement>(".kl-chat-inbox")!;
     // Reading a thread can remove its row from Unread. Keep focus within the returned list.
     (match ?? rows[0] ?? list).focus();
-  }
-
-  #emblem(className: string): HTMLSpanElement {
-    const image = element("img", { className: "kl-emblem-image" }) as HTMLImageElement;
-    image.src = KIKILINK_EMBLEM_DATA_URL;
-    image.alt = "";
-    image.decoding = "async";
-    image.draggable = false;
-    return element("span", { className: `kl-emblem ${className}` }, image);
   }
 
   #avatar(name: string, memberNumber: number, extraClass = ""): HTMLDivElement {
@@ -22377,20 +22203,6 @@ function deviceRoomMusicFile(track: DeviceMusicTrack): File {
 function imageUploadErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message.trim() : "Unable to prepare this image";
   return (message || "Unable to prepare this image").slice(0, 180);
-}
-
-function readableForeground(background: string): "#000000" | "#ffffff" {
-  const channels = [1, 3, 5].map((index) => Number.parseInt(background.slice(index, index + 2), 16));
-  const luminance = relativeLuminance(channels);
-  return luminance > 0.179 ? "#000000" : "#ffffff";
-}
-
-function relativeLuminance(channels: number[]): number {
-  const [red = 0, green = 0, blue = 0] = channels.map((value) => {
-    const channel = value / 255;
-    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-  });
-  return red * 0.2126 + green * 0.7152 + blue * 0.0722;
 }
 
 function clamp(value: number, min: number, max: number): number {

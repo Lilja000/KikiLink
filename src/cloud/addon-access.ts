@@ -1,14 +1,14 @@
 import type { BCAdapter } from "../bc/adapter";
 import { authenticatedMemberNumber } from "../bc/authenticated-member";
 import { accountClient } from "./account-client";
-import { AddonNotice, type AccessRecord } from "./addon-ban-notice";
-import type { CloudClient } from "./client";
+import { AddonNotice, type AccessRecord, type AddonBan } from "./addon-ban-notice";
+import { CloudError, type CloudClient } from "./client";
 
 const MINUTE = 60_000;
 
 /** This controller outlives the account's normal modules while access is denied. */
 export class AddonAccess {
-  readonly #view = new AddonNotice(() => this.open(), () => void this.check(true));
+  readonly #view: AddonNotice;
   readonly #client: CloudClient;
   #noticeClient: CloudClient | undefined;
   #state: "waiting" | "allowed" | "restricted" = "waiting";
@@ -21,6 +21,8 @@ export class AddonAccess {
   #hasNotice = false;
 
   constructor(readonly member: number, private readonly adapter: BCAdapter, readonly changed: () => void) {
+    this.#view = new AddonNotice(member, () => this.open(), () => void this.check(true),
+      (revision, message) => this.#submitAppeal(revision, message));
     this.#client = accountClient(member, adapter);
   }
 
@@ -37,6 +39,25 @@ export class AddonAccess {
     void this.check();
   }
   close(): void { this.#view.close(); }
+
+  async #submitAppeal(revision: string, message: string): Promise<AddonBan> {
+    const epoch = this.#epoch;
+    const client = this.#noticeClient;
+    if (!this.#current(epoch) || !client || this.#state !== "restricted" || !this.#hasNotice) {
+      throw new CloudError("account_changed");
+    }
+    try {
+      const record = await client.request<AccessRecord>("PUT", "/v1/addon/appeal", { revision, message });
+      if (!this.#current(epoch) || client !== this.#noticeClient || record.memberNumber !== this.member ||
+          record.revision !== revision || record.ban?.appeal?.message !== message) {
+        throw new CloudError("invalid_appeal_receipt");
+      }
+      return record.ban;
+    } catch (error) {
+      if (this.#current(epoch) && error instanceof CloudError && error.status === 409) void this.check();
+      throw error;
+    }
+  }
 
   /** Reuse authenticated requests and heartbeats instead of polling an active session. */
   readonly observe = (allowed: boolean): void => {
@@ -131,7 +152,7 @@ export class AddonAccess {
         this.#schedule(1000);
         return;
       }
-      this.#view.showBan(record.ban);
+      this.#view.showBan(record.ban, record.revision);
       this.#hasNotice = true;
       if (record.ban.expiresAt !== null) {
         const remaining = record.ban.expiresAt - record.serverNow;

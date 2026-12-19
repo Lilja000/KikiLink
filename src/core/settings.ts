@@ -1005,7 +1005,7 @@ function sanitizeAudioUrl(value: unknown): string | undefined {
   }
 }
 
-function sanitizeLauncherPosition(value: unknown): { x: number; y: number } | null {
+export function sanitizeLauncherPosition(value: unknown): { x: number; y: number } | null {
   if (!isRecord(value)) return null;
   if (!finiteNumberInRange(value.x, 0, 1) || !finiteNumberInRange(value.y, 0, 1)) return null;
   return { x: value.x, y: value.y };

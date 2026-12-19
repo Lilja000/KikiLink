@@ -8,7 +8,7 @@ const filters = ':host(#kikilink-root) :is(.kl-browse-filter, .kl-match-filter-b
 const catalogDetails = ':host(#kikilink-root) button.kl-catalog-details';
 const catalogBack = ':host(#kikilink-root) :is(.kl-cm-heading, .kl-workshop-path, .kl-ev-path, .kl-sp-path) button:has(> svg[data-icon="back"])';
 
-export const INTERACTION_STYLES = `
+export const ACTION_SIZE_STYLES = `
 :host {
   --kl-action-icon-size: 16px;
   --kl-action-radius: 8px;
@@ -23,7 +23,10 @@ export const INTERACTION_STYLES = `
     --kl-search-action-size: 42px;
   }
 }
+`;
 
+export const INTERACTION_STYLES = `
+${ACTION_SIZE_STYLES}
 ${filters} {
   box-sizing: border-box;
   justify-content: center;

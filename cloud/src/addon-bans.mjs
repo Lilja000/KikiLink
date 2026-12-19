@@ -5,6 +5,8 @@ import { member, pageId, cursor, requireThat, text } from "./validation.mjs";
 export const ADDON_ADMIN = 72385;
 const targetBody = z.object({ memberNumber: member }).strict();
 const revision = z.uuid().nullable();
+const appealBody = z.object({ revision: z.uuid(), message: text(1000).trim().min(1) }).strict();
+export const isAddonAppeal = req => req.method === "PUT" && req.routeOptions.url === "/v1/addon/appeal";
 const change = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ban"),
@@ -13,6 +15,7 @@ const change = z.discriminatedUnion("action", [
     durationMinutes: z.number().int().min(1).max(5_256_000).nullable(),
   }).strict(),
   z.object({ action: z.literal("unban"), revision: z.uuid() }).strict(),
+  z.object({ action: z.literal("uphold"), revision: z.uuid() }).strict(),
 ]);
 const active = "details IS NOT NULL AND (expires_at IS NULL OR expires_at > ?)";
 const context = (number, version) => `addon-ban:${number}:${version}`;
@@ -38,6 +41,14 @@ export function registerAddonBans(app, { auth, db, keys, now, events }) {
     return profile ? keys.open(profile.payload, `profile:${number}`).displayName : null;
   };
   const owner = req => requireThat(req.identity.member === ADDON_ADMIN, 403, "addon_admin_required");
+  // An appeal lives in the same private, expiring record as the reason for the ban.
+  const saveAppeal = (record, appeal, at) => {
+    const { memberNumber, revision, ban } = record;
+    const details = keys.seal({ administratorName: ban.administratorName, reason: ban.reason, appeal },
+      context(memberNumber, revision));
+    db.run("UPDATE addon_bans SET details=? WHERE member_number=? AND revision=?", details, memberNumber, revision);
+    return state(memberNumber, at);
+  };
 
   // This check also covers members who paused Cloud. It exposes neither
   // account registration nor the reason, duration or moderator identity.
@@ -50,9 +61,25 @@ export function registerAddonBans(app, { auth, db, keys, now, events }) {
 
   // A ban can be issued while a request body is still arriving.
   app.addHook("preHandler", async req => {
-    if (req.identity && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+    if (req.identity && !isAddonAppeal(req) && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
       requireThat(!restricted(req.identity.member), 403, "addon_banned");
     }
+  });
+
+  app.put("/v1/addon/appeal", async req => {
+    const number = req.identity.member;
+    auth.rate(`addon-appeal:${number}`, 5, 60000);
+    const { revision, message } = appealBody.parse(req.body);
+    return db.transaction(() => {
+      const at = now();
+      const record = state(number, at);
+      requireThat(record.ban && record.revision === revision, 409, "addon_ban_changed");
+      if (record.ban.appeal) {
+        requireThat(record.ban.appeal.message === message, 409, "appeal_already_submitted");
+        return record;
+      }
+      return saveAppeal(record, { message, submittedAt: at, declinedAt: null }, at);
+    });
   });
 
   app.get("/v1/admin/addon-bans", async req => {
@@ -85,6 +112,12 @@ export function registerAddonBans(app, { auth, db, keys, now, events }) {
       const at = now();
       const previous = state(number, at);
       requireThat(previous.revision === data.revision && issuing === !previous.ban, 409, "addon_ban_changed");
+      if (data.action === "uphold") {
+        const appeal = previous.ban.appeal;
+        requireThat(appeal, 409, "addon_ban_changed");
+        if (appeal.declinedAt !== null) return previous;
+        return saveAppeal(previous, { ...appeal, declinedAt: at }, at);
+      }
       const version = randomUUID();
       const expiresAt = issuing && data.durationMinutes !== null ? at + data.durationMinutes * 60000 : null;
       const details = issuing ? keys.seal({
