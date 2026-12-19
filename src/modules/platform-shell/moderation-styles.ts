@@ -1,5 +1,12 @@
 /** Prototype 17.3 moderation, with the real platform review tools on the same layout. */
 export const MODERATION_STYLES = `
+.kl-addon-bans > .kl-mod-note:empty { display:none; }
+.kl-addon-bans .kl-mod-toolbar > input { flex:1 1 140px; max-width:280px; }
+.kl-addon-bans .kl-mod-toolbar > input[type="number"] { flex:0 1 100px; }
+.kl-addon-bans .kl-mod-toolbar > input[hidden] { display:none; }
+.kl-addon-bans .kl-text-button { min-height:36px; }
+.kl-addon-bans :is(.kl-mod-copy,.kl-mod-main p) { color:var(--kl-text); white-space:pre-wrap; overflow-wrap:anywhere; }
+.kl-addon-bans h3 { overflow-wrap:anywhere; }
 :is(.kl-cm-moderation,.kl-platform-moderation,.kl-restoration) > .kl-mod-tabs { gap:20px; padding-top:8px; margin-bottom:20px; }
 .kl-mod-page:is(.kl-cm-moderation,.kl-platform-moderation,.kl-restoration) > .kl-mod-tabs > .kl-text-button {
   height:38px; min-height:38px; padding:0 2px 10px; font-size:12px; font-weight:500; white-space:nowrap;

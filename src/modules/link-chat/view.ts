@@ -304,9 +304,10 @@ import { normalizePreferenceRatings } from "../../cloud/preference-model";
 import { ContentDialog } from "./content-dialog";
 import type { PeoplePickerRequest } from "./people-picker";
 import { SafetyPanel } from "../../cloud/safety-panel";
+import { AddonBanPanel } from "../../cloud/addon-ban-panel";
 import { CloudPanel, type CloudDestination } from "../../cloud/panel";
 import { prepareSharedImage, uploadSharedAudio, uploadSharedImage } from "../../cloud/public-files";
-type SettingsPage = SettingsSection | AccountSettingsPage | "moderation" | "my-reports";
+type SettingsPage = SettingsSection | AccountSettingsPage | "moderation" | "my-reports" | "addon-bans";
 import { CloudProfileEditor } from "../../cloud/profile-editor";
 import type { CloudProfile } from "../../cloud/types";
 import { CloudPresence } from "../../cloud/presence";
@@ -498,6 +499,7 @@ export class LinkChatView {
   #discoverRoomsExpiry: ReturnType<typeof setTimeout> | undefined;
   #cloud: CloudPanel | undefined;
   #safety: SafetyPanel | undefined;
+  #addonBans: AddonBanPanel | undefined;
   #accountSettings: AccountSettings | undefined;
   #accountActivity: AccountActivity | undefined;
   #lastSettingsPage: SettingsPage | undefined;
@@ -1177,6 +1179,10 @@ export class LinkChatView {
         return;
       }
       const resumedStream = kind === "profiles-cleared" && cause === "ready";
+      if (this.#addonBans && (kind === "session" || kind === "disconnected")) {
+        this.#addonBans.hide();
+        if (this.#settingsSection === "addon-bans") this.#syncSafety();
+      }
       this.#letterReader?.sync();
       if (this.#cloud?.client === client && (kind === "connection" || kind === "session")) this.#refreshTimedMutes?.();
       if (this.#groupInvitationReviewCurrent && !this.#groupInvitationReviewCurrent()) this.#closeGroupInvitationReview();
@@ -2352,7 +2358,8 @@ export class LinkChatView {
       if (saved && Object.hasOwn(WORKSPACE_TITLES, saved)) this.#lastWorkspaceView = saved as WorkspaceView;
       if (this.#platformUi) {
         const lastSettings = storage.getItem(LAST_SETTINGS_PAGE_KEY);
-        if (PLATFORM_SETTINGS_PAGES.includes(lastSettings as SettingsPage)) this.#lastSettingsPage = lastSettings as SettingsPage;
+        if (PLATFORM_SETTINGS_PAGES.includes(lastSettings as SettingsPage) || (lastSettings === "addon-bans" && this.#addonBans))
+          this.#lastSettingsPage = lastSettings as SettingsPage;
         const savedMode = storage.getItem(ROOMS_MODE_KEY);
         if (savedMode === "lobbies" || savedMode === "spaces" || savedMode === "history" || savedMode === "current") this.#lastRoomsMode = savedMode;
         const savedRoute = storage.getItem(LAST_PLATFORM_ROUTE_KEY);
@@ -2732,6 +2739,7 @@ export class LinkChatView {
     this.#feedUpcoming?.destroy();
     this.#calendar?.destroy();
     this.#safety?.destroy();
+    this.#addonBans?.hide();
     this.#accountSettings?.destroy();
     if (this.#accountActivity instanceof SafetyActivity) this.#accountActivity.destroy();
     this.#cloudSync?.destroy();
@@ -3098,6 +3106,7 @@ export class LinkChatView {
     this.#profileMatchingSignal?.setVisible(false);
     this.#profileMatchingCommonGround?.setVisible(false);
     this.#safety?.hide();
+    this.#addonBans?.hide();
     this.#accountSettings?.hide();
     this.#cloud?.setVisible(false);
     this.#communities?.setVisible(false);
@@ -6475,9 +6484,16 @@ export class LinkChatView {
         navigate: page => this.#openSettings(page), editPrivacy: () => this.#openPresenceDialog("privacy"), editPreferences: () => this.#openPresenceDialog("preferences"),
         ...(this.#cloudSync ? { syncQueue: this.#cloudSync } : {}),
       });
-      for(const [section, title] of [['cloud','Cloud'],['sessions','Sessions'],['privacy','Privacy'],['moderation','Moderation'],['my-reports','My reports'],['audit','Activity log']] as const){
+      const pages: [SettingsPage, string][] = [["cloud", "Cloud"], ["sessions", "Sessions"], ["privacy", "Privacy"], ["moderation", "Moderation"]];
+      if (this.#cloud?.client.memberNumber === 72385 && this.adapter.getOwnMemberNumber() === 72385) {
+        this.#addonBans = new AddonBanPanel(this.#cloud.client);
+        pages.push(["addon-bans", "Addon bans"]);
+      }
+      pages.push(["my-reports", "My reports"], ["audit", "Activity log"]);
+      for (const [section, title] of pages) {
         const panel=this.#createSettingsPanel(section,title,'');
-        const safety = section === 'moderation' || section === 'my-reports';
+        const safety = section === 'moderation' || section === 'my-reports' || section === 'addon-bans';
+        if (section === "addon-bans" && this.#addonBans) panel.querySelector(".kl-settings-panel-body")!.append(this.#addonBans.element);
         panel.classList.add(safety ? 'kl-settings-safety' : 'kl-settings-account');
         panel.querySelector<HTMLElement>('.kl-settings-panel-title')!.hidden = true;
         panels.append(panel);
@@ -6627,6 +6643,9 @@ export class LinkChatView {
   }
 
   #syncSafety(): void {
+    if (this.#workspaceView === "settings" && !this.#panel.hidden && this.#settingsSection === "addon-bans") {
+      this.#addonBans?.show();
+    } else this.#addonBans?.hide();
     if (this.#accountSettings) {
       if (this.#workspaceView === 'settings' && !this.#panel.hidden && ACCOUNT_SETTINGS_PAGES.includes(this.#settingsSection as AccountSettingsPage)) {
         const host = this.#settingsPanels.get(this.#settingsSection)?.querySelector('.kl-settings-panel-body');
@@ -6684,6 +6703,7 @@ export class LinkChatView {
       reactions: { icon: "reactions", label: "Alerts" },
       about: { icon: "profile", label: "About" },
       moderation: { icon: "users", label: "Moderation" },
+      "addon-bans": { icon: "lock", label: "Addon bans" },
       "my-reports": { icon: "notifications", label: "My reports" },
       cloud: { icon: "globe", label: "Cloud" }, sessions: { icon: "id", label: "Sessions" },
       privacy: { icon: "lock", label: "Privacy" }, audit: { icon: "clock", label: "Activity log" },
@@ -20190,7 +20210,7 @@ export class LinkChatView {
       this.#lastSettingsPage = section;
       try { this.#navigationStorage?.setItem(LAST_SETTINGS_PAGE_KEY, section); } catch { /* In-session navigation remains available. */ }
     }
-    if (remember && section !== "moderation" && section !== "my-reports" && section !== "cloud" && section !== "sessions" && section !== "privacy" && section !== "audit" && this.settings.getSection("ui").settingsSection !== section) {
+    if (remember && section !== "addon-bans" && section !== "moderation" && section !== "my-reports" && section !== "cloud" && section !== "sessions" && section !== "privacy" && section !== "audit" && this.settings.getSection("ui").settingsSection !== section) {
       this.settings.update((draft) => {
         draft.ui.settingsSection = section;
       });

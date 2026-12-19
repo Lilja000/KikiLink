@@ -62,6 +62,7 @@ interface CloudOptions {
   getMemberNumber(): number | undefined;
   isBlocked(member: number): boolean;
   sendProof(target: number, payload: string): void;
+  onAddonAccess?(allowed: boolean): void;
   fetchImpl?: typeof fetch;
   xhrFactory?: () => XMLHttpRequest;
   now?: () => number;
@@ -563,6 +564,7 @@ export class CloudClient {
       );
   }
   #authenticated(path: string): void {
+    this.options.onAddonAccess?.(true);
     if (this.#rejectedSessionPath !== path.split("?")[0]) return;
     this.#sessionRejections = 0;
     this.#sessionRetryAt = 0;
@@ -817,6 +819,7 @@ export class CloudClient {
           if (xhr.status < 200 || xhr.status >= 300) {
             const code = value && typeof value === "object" && "error" in value && typeof value.error === "string"
               ? value.error : "cloud_request_failed";
+            if (xhr.status === 403 && code === "addon_banned" && this.#session === session) this.options.onAddonAccess?.(false);
             if (xhr.status === 401) {
               if (this.#session !== session) { finish(new CloudError("session_changed")); return; }
               this.#rejectSession(session, path);
@@ -918,6 +921,9 @@ export class CloudClient {
           /* Bounded generic error. */
         }
         validate();
+        if (response.status === 403 && code === "addon_banned" && authenticated && this.#session === requestSession) {
+          this.options.onAddonAccess?.(false);
+        }
         if (response.status === 401 && authenticated) {
           if (this.#session !== requestSession) throw new CloudError("session_changed");
           this.#rejectSession(requestSession, path);
@@ -1206,6 +1212,10 @@ export class CloudClient {
         this.#check();
         if (signal.aborted) break;
         if (response.status === 401) this.#rejectSession(session, "/v1/events");
+        if (response.status === 403 && this.#session === session) {
+          const error = await response.json() as { error?: string };
+          if (!signal.aborted && this.#session === session && error.error === "addon_banned") this.options.onAddonAccess?.(false);
+        }
         if (!response.ok || !response.body)
           throw new Error("stream_unavailable");
         const reader = response.body.getReader(),
@@ -1223,6 +1233,11 @@ export class CloudClient {
             while ((end = buffer.indexOf("\n\n")) >= 0) {
               const entry = buffer.slice(0, end);
               buffer = buffer.slice(end + 2);
+              if (entry === ": keepalive" && this.#session === session) this.options.onAddonAccess?.(true);
+              if (/^event: addon-banned$/mu.test(entry) && this.#session === session) {
+                this.options.onAddonAccess?.(false);
+                break;
+              }
               const kind = /^event: (direct-retention|music-sessions|matching|workshop-moderation|workshop|profile-friends|profile-activity|profile-location|profile-discovery|profile-communities|privacy|albums|spaces|calendar|community-reports|communities|channel-read|channel-messages|feed|groups|typing|reports|ready|relationships|mailbox|direct|direct-reactions|message-reactions|read|receipts|feed-read|preferences)\n/mu.exec(entry)?.[1];
               if (kind) { this.#authenticated("/v1/events");
                 if (["profile-discovery", "privacy", "relationships", "ready"].includes(kind)) { this.#profileVersion++; this.#cache.clear(); this.#inflight.clear(); this.#notify("profiles-cleared", kind); } if (["relationships", "communities", "community-reports", "ready"].includes(kind)) this.#clearMedia(); this.#notify(kind); }

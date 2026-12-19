@@ -189,7 +189,7 @@ export class Auth {
       ...(device ? { device } : {}),
     };
   }
-  authenticate(header, origin) {
+  authenticate(header, origin, noticeOnly = false) {
     requireThat(
       typeof header === "string" && /^Bearer [A-Za-z0-9_-]{43}$/.test(header),
       401,
@@ -197,7 +197,12 @@ export class Auth {
     );
     const tokenHash = hash(header.slice(7));
     const row = this.db.get(
-      "SELECT s.member_number,s.expires_at FROM sessions s JOIN users u ON u.member_number=s.member_number WHERE token_hash=? AND origin=? AND u.disabled=0",
+      `SELECT s.member_number,s.expires_at,b.member_number AS banned
+       FROM sessions s JOIN users u ON u.member_number=s.member_number
+       LEFT JOIN addon_bans b ON b.member_number=s.member_number
+         AND b.details IS NOT NULL AND (b.expires_at IS NULL OR b.expires_at>?)
+       WHERE s.token_hash=? AND s.origin=? AND u.disabled=0`,
+      this.now(),
       tokenHash,
       origin,
     );
@@ -208,6 +213,7 @@ export class Auth {
       401,
       "session_expired",
     );
+    requireThat(noticeOnly || !row.banned, 403, "addon_banned");
     return { member: row.member_number, tokenHash, expiresAt: row.expires_at };
   }
   logout(tokenHash) {

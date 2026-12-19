@@ -2,7 +2,7 @@ import { KIKILINK_PLATFORM_PREVIEW, KIKILINK_PLATFORM_RELEASE } from "../../core
 import type { BeepEvent, KikiLinkContext, KikiLinkModule, KikiLinkSettings } from "../../core/types";
 import { Logger } from "../../core/logger";
 import { nativeFriendSnapshotIsFresh } from "../../bc/friend-state";
-import { authenticatedMemberNumber } from "../../bc/authenticated-member";
+import { accountClient } from "../../cloud/account-client";
 import { ChatService } from "./chat-service";
 import { LinkChatView } from "./view";
 import { LinkActivitiesService } from "../link-activities/link-activities-service";
@@ -13,7 +13,7 @@ import { AfkAutoReplyService } from "./afk-auto-reply-service";
 import { GroupChatService } from "./group-chat-service";
 import { MemoryKeyValueStorage } from "../../core/settings";
 import { ProfileCacheRepository } from "../../storage/profile-cache-repository";
-import { CloudClient, KIKILINK_CLOUD_ORIGIN, cloudMemberEnabled } from "../../cloud/client";
+import { type CloudClient, KIKILINK_CLOUD_ORIGIN, cloudMemberEnabled } from "../../cloud/client";
 
 export class LinkChatModule implements KikiLinkModule {
   readonly id = "link-chat";
@@ -89,20 +89,9 @@ export class LinkChatModule implements KikiLinkModule {
     this.#view.attachGroupChatService(this.#groups);
     if (KIKILINK_CLOUD_ORIGIN && context.memberNumber !== undefined && cloudMemberEnabled(context.memberNumber)) {
       try {
-        this.#cloud = new CloudClient({
-          origin: KIKILINK_CLOUD_ORIGIN,
-          memberNumber: context.memberNumber,
-          getMemberNumber: authenticatedMemberNumber,
-          isBlocked: member => {
-            try {
-              const relationships = context.adapter.getPlayerRelationships(member);
-              return relationships.includes("blacklist") || relationships.includes("ghosted");
-            } catch { return true; }
-          },
-          sendProof: (target, payload) => { context.adapter.sendKikiLinkProtocol(target, payload, "beep"); },
-        });
+        this.#cloud = accountClient(context.memberNumber, context.adapter, context.onAddonAccess);
         this.#view.attachCloud(this.#cloud, accountStorage);
-        // Cloud connects independently; native features never wait for it or require a chat room.
+        // Full Cloud sign-in is independent of the lightweight admission check.
         void this.#cloud.connect(true).catch(() => {});
       } catch {
         this.#logger.warn("Optional Cloud integration is unavailable; native KikiLink continues");

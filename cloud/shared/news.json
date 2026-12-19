@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.18",
+    "date": "2026-12-19",
+    "title": "KikiLink access and moderation",
+    "summary": "Members can see why their access to KikiLink was restricted and when it returns.",
+    "highlights": [
+      "Sign in to see the administrator, the reason and the duration of a ban.",
+      "Temporary bans end automatically. The end time appears in your local time zone.",
+      "KikiLink checks access with Cloud at startup and periodically, even when sync is paused."
+    ]
+  },
+  {
     "version": "2.0.17",
     "date": "2026-12-16",
     "title": "More chat reactions and clearer window controls",

@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Auth, apiError } from "./auth.mjs";
+import { ADDON_ADMIN, registerAddonBans } from "./addon-bans.mjs";
 import { Social } from "./social.mjs";
 import { GroupLive } from "./group-live.mjs";
 import { Feed } from "./feed.mjs";
@@ -135,6 +136,7 @@ export function createApp({
     }
     const route = req.routeOptions.url;
     const publicAuth = [
+      "/v1/addon/access",
       "/v1/auth/challenges",
       "/v1/auth/exchange",
       "/v1/auth/proof-ready",
@@ -143,7 +145,7 @@ export function createApp({
     ].includes(route);
     const publicUserCount = route === "/v1/stats/users" && (req.method === "GET" || req.method === "HEAD");
     if (!publicAuth && !publicUserCount) {
-      req.identity = auth.authenticate(req.headers.authorization, origin);
+      req.identity = auth.authenticate(req.headers.authorization, origin, route === "/v1/addon/notice");
       if (!config.communityEnabled && (/^\/v1\/(capabilities|relationships|mailbox|direct|read-cursors|preferences|compatibility)(?:\/|$)/u.test(route ?? "") || route === "/v1/feed/unread"))
         requireThat(false, 404, "community_unavailable");
       auth.rate(`read:${req.identity.member}`, 180, MINUTE);
@@ -225,6 +227,7 @@ export function createApp({
     reply.code(404).send({ error: "not_found" }),
   );
   app.options("/*", async () => ({}));
+  registerAddonBans(app, { auth, db, keys, now, events });
   app.get("/health/live", async () => ({
     status: "ok",
     service: "kikilink-cloud",
@@ -746,7 +749,7 @@ export function createApp({
     auth.moderator(req.identity.member);
     const memberNumber = pageId.parse(req.params.member);
     requireThat(
-      !config.moderators.has(memberNumber),
+      memberNumber !== ADDON_ADMIN && !config.moderators.has(memberNumber),
       403,
       "protected_moderator",
     );
@@ -867,6 +870,10 @@ export function createApp({
       }
     };
     const listener = (event) => {
+      if (event.kind === "addon-banned") {
+        if (event.actor === actor) { send("addon-banned"); close(); }
+        return;
+      }
       if (!authorized()) {
         close();
         return;
@@ -921,6 +928,7 @@ export function createApp({
   });
   async function cleanup() {
     auth.cleanup();
+    db.run("UPDATE addon_bans SET details=NULL WHERE details IS NOT NULL AND expires_at<=?", now());
     community.direct.cleanup();
     db.run("DELETE FROM mailbox WHERE created_at<?", now() - 30 * DAY);
     db.run("DELETE FROM messages WHERE created_at<?", now() - 30 * DAY);

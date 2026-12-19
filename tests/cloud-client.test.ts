@@ -31,6 +31,33 @@ const response = (data: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 describe("Cloud client account and migration boundaries", () => {
+  it("distinguishes a live addon ban and an authenticated ban denial from unrelated permission errors", async () => {
+    const onAddonAccess = vi.fn();
+    const client = new CloudClient({
+      origin, memberNumber: 101, getMemberNumber: () => 101, isBlocked: () => false,
+      sendProof: () => {}, onAddonAccess,
+      fetchImpl: async url => {
+        switch (new URL(String(url)).pathname) {
+          case "/v1/auth/challenges": return response({ challengeId: crypto.randomUUID(), proof: "a".repeat(43),
+            exchange: "b".repeat(43), verifierMember: 909, expiresAt: Date.now() + 60000 });
+          case "/v1/auth/exchange": return response({ memberNumber: 101, token: "t".repeat(43), expiresAt: Date.now() + 3600000 });
+          case "/v1/events": return new Response(": keepalive\n\nevent: addon-banned\ndata: {}\n\n");
+          case "/v1/me": return response({ error: "addon_banned" }, 403);
+          default: return response({ error: "forbidden" }, 403);
+        }
+      },
+    });
+    try {
+      await client.connect();
+      await expect(client.request("GET", "/v1/admin/addon-bans")).rejects.toMatchObject({ status: 403 });
+      expect(onAddonAccess).not.toHaveBeenCalled();
+      await expect(client.request("GET", "/v1/me")).rejects.toMatchObject({ code: "addon_banned" });
+      expect(onAddonAccess.mock.calls).toEqual([[false]]);
+      client.startEvents();
+      await vi.waitFor(() => expect(onAddonAccess.mock.calls).toEqual([[false], [true], [false]]));
+    } finally { client.destroy(); }
+  });
+
   it("reuses session metadata for the user count and preserves it across missing or invalid replies", async () => {
     let me: Record<string, unknown> = { memberNumber: 101 };
     const fetchImpl = vi.fn(async (url: RequestInfo | URL) => {

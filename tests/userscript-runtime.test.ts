@@ -71,12 +71,17 @@ const GLOBAL_KEYS = [
   "unsafeWindow",
 ] as const;
 
+let admitted = true;
 beforeEach(() => {
-  // Bundle tests also run with Cloud compiled in. They must
-  // exercise offline fallback without sending synthetic accounts to a real API.
-  const offline = async () => new Response(JSON.stringify({ error: "fixture_offline" }), {
-    status: 503, headers: { "Content-Type": "application/json" },
-  });
+  // Only the admission endpoint is available. Sign-in and sync stay offline.
+  admitted = true;
+  const offline: typeof fetch = async (input, init) => {
+    if (String(input).endsWith("/v1/addon/access") && init?.method === "POST" &&
+        init.body === JSON.stringify({ memberNumber: TEST_MEMBER_NUMBER })) {
+      return Response.json({ memberNumber: TEST_MEMBER_NUMBER, allowed: admitted });
+    }
+    return Response.json({ error: "fixture_offline" }, { status: 503 });
+  };
   vi.spyOn(globalThis, "fetch").mockImplementation(offline);
   vi.spyOn(window, "fetch").mockImplementation(offline);
 });
@@ -97,6 +102,19 @@ afterEach(async () => {
 });
 
 describe("published userscript runtime", () => {
+  it.skipIf(!!process.env.KIKILINK_TEST_DIST)(
+    "shows only the access launcher for a restricted account in the release build", async () => {
+      admitted = false;
+      setGlobal("Player", { MemberNumber: TEST_MEMBER_NUMBER, ExtensionSettings: {} });
+      setGlobal("ServerIsLoggedIn", () => true);
+      evaluatePublishedUserscript();
+      await vi.waitFor(() => expect(document.getElementById("kikilink-access")).not.toBeNull());
+      const notice = document.getElementById("kikilink-access")!.shadowRoot!;
+      notice.querySelector<HTMLButtonElement>(".launcher")!.click();
+      await vi.waitFor(() => expect(notice.querySelector("section")?.textContent).toContain("Access restricted"));
+      expect(document.getElementById("kikilink-root")).toBeNull();
+    });
+
   it("boots the page-owned runtime without installing an old upload host", async () => {
     expect(USER_SCRIPT).toContain("// @sandbox      DOM");
     expect(USER_SCRIPT).toContain("// @grant        none");
