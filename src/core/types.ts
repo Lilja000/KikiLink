@@ -484,6 +484,7 @@ export interface KikiLinkContext {
   settings: SettingsStore;
   accountStorage?: KeyValueStorage;
   memberNumber?: number;
+  onAddonAccess?(allowed: boolean): void;
   version: string;
 }
 

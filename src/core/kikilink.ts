@@ -1,6 +1,8 @@
 import { bcTrafficAudit, resetBCTrafficAudit } from "../bc/traffic-audit";
 import { BCAdapter } from "../bc/adapter";
 import { authenticatedMemberNumber } from "../bc/authenticated-member";
+import { AddonAccess } from "../cloud/addon-access";
+import { cloudMemberEnabled, KIKILINK_CLOUD_ORIGIN } from "../cloud/client";
 import { LinkChatModule } from "../modules/link-chat/link-chat-module";
 import { LinkReactionsModule } from "../modules/link-reactions/link-reactions-module";
 import {
@@ -33,6 +35,8 @@ export class KikiLinkApp {
   #accountStorage: AccountDataStorage | undefined;
   #adapterStart: Promise<void> | undefined;
   #accountMonitorTimer: ReturnType<typeof setInterval> | undefined;
+  #access: AddonAccess | undefined;
+  #openOnAdmission = false;
   #activeMemberNumber: number | undefined;
   #desiredMemberNumber: number | undefined;
   #transitionPromise: Promise<void> | undefined;
@@ -72,11 +76,11 @@ export class KikiLinkApp {
         active: this.#started,
       }),
       ...(typeof __KIKILINK_TRAFFIC_AUDIT__ !== "undefined" && __KIKILINK_TRAFFIC_AUDIT__ ? { networkAudit: bcTrafficAudit } : {}),
-      open: () => this.#linkChat.open(),
-      openChat: (memberNumber, memberName) => this.#linkChat.openChat(memberNumber, memberName),
-      openRoster: () => this.#linkChat.openRoster(),
-      openActivities: () => this.#linkChat.openActivities(),
-      close: () => this.#linkChat.close(),
+      open: () => this.#open(() => this.#linkChat.open()),
+      openChat: (memberNumber, memberName) => this.#open(() => this.#linkChat.openChat(memberNumber, memberName)),
+      openRoster: () => this.#open(() => this.#linkChat.openRoster()),
+      openActivities: () => this.#open(() => this.#linkChat.openActivities()),
+      close: () => { this.#access?.close(); this.#linkChat.close(); },
       getVersion: () => this.version,
       destroy: () => this.destroy(),
     };
@@ -89,7 +93,6 @@ export class KikiLinkApp {
     await waitForAuthenticatedPlayer(() => this.#started);
     if (!this.#started) return;
 
-    this.#desiredMemberNumber = authenticatedMemberNumber();
     window.addEventListener("focus", this.#handleAccountBoundary);
     window.addEventListener("pageshow", this.#handleAccountBoundary);
     document.addEventListener("visibilitychange", this.#handleAccountBoundary);
@@ -98,6 +101,8 @@ export class KikiLinkApp {
     // Account changes are rare and already have an immediate startup boundary. A one-second
     // monitor avoids four permanent checks per second without making an in-page switch feel slow.
     this.#accountMonitorTimer = setInterval(() => this.#monitorAccount(), ACCOUNT_MONITOR_MS);
+    this.#monitorAccount();
+    await this.#access?.check();
     await this.#runAccountTransitions();
   }
 
@@ -112,6 +117,8 @@ export class KikiLinkApp {
     document.removeEventListener("keydown", this.#handleAccountBoundary, true);
     if (this.#accountMonitorTimer !== undefined) clearInterval(this.#accountMonitorTimer);
     this.#accountMonitorTimer = undefined;
+    this.#access?.destroy();
+    this.#access = undefined;
     this.#desiredMemberNumber = undefined;
     const teardown = (async () => {
       await this.#transitionPromise;
@@ -126,9 +133,37 @@ export class KikiLinkApp {
     finally { this.#destroyPromise = undefined; }
   }
 
-  #monitorAccount(): void {
+  #open(run: () => void): void {
+    if (!this.#started) return;
+    this.#monitorAccount();
+    if (this.#access && !this.#access.allowed) this.#access.open();
+    else if (this.#activeMemberNumber && this.#activeMemberNumber === this.#desiredMemberNumber) run();
+  }
+
+  #admittedMember(): number | undefined {
     const memberNumber = authenticatedMemberNumber();
+    if (!memberNumber || !KIKILINK_CLOUD_ORIGIN || !cloudMemberEnabled(memberNumber)) return memberNumber;
+    return this.#access?.member === memberNumber && this.#access.allowed ? memberNumber : undefined;
+  }
+
+  #monitorAccount(): void {
+    if (!this.#started) return;
+    const account = authenticatedMemberNumber();
+    if (this.#access && this.#access.member !== account) {
+      this.#access.destroy();
+      this.#access = undefined;
+      this.#openOnAdmission = false;
+    }
+    if (account && KIKILINK_CLOUD_ORIGIN && cloudMemberEnabled(account)) {
+      this.#access ??= new AddonAccess(account, this.#adapter, () => {
+        this.#openOnAdmission = this.#access?.visible === true;
+        this.#monitorAccount();
+      });
+      this.#access.resume();
+    }
+    const memberNumber = this.#admittedMember();
     if (memberNumber === this.#desiredMemberNumber && memberNumber === this.#activeMemberNumber) {
+      if (memberNumber === undefined) return;
       this.#linkChat.updateCloudNativeAccount();
       const host = document.querySelector<HTMLElement>("#kikilink-root");
       if (host) host.hidden = false;
@@ -154,7 +189,7 @@ export class KikiLinkApp {
         attemptedMember = target;
         await this.#deactivateAccount();
         if (!this.#started) break;
-        const currentMember = authenticatedMemberNumber();
+        const currentMember = this.#admittedMember();
         if (currentMember !== target) { this.#desiredMemberNumber = currentMember; continue; }
         if (target === undefined) continue;
         await this.#activateAccount(target);
@@ -195,7 +230,7 @@ export class KikiLinkApp {
     if (
       !this.#started ||
       this.#desiredMemberNumber !== memberNumber ||
-      authenticatedMemberNumber() !== memberNumber
+      this.#admittedMember() !== memberNumber
     ) {
       localRepository.close();
       await accountStorage.destroy();
@@ -215,12 +250,13 @@ export class KikiLinkApp {
       settings,
       accountStorage,
       memberNumber,
+      ...(this.#access ? { onAddonAccess: this.#access.observe } : {}),
       version: this.version,
     });
 
     // Login can change during module startup. Dispose stale modules before attaching the BC
     // adapter or revealing their account data, even if the account monitor has not run yet.
-    const currentMember = authenticatedMemberNumber();
+    const currentMember = this.#admittedMember();
     const host = document.querySelector<HTMLElement>("#kikilink-root");
     if (!this.#started || currentMember !== memberNumber || this.#desiredMemberNumber !== memberNumber) {
       if (host) host.hidden = true;
@@ -235,6 +271,10 @@ export class KikiLinkApp {
       this.#logger.error("Bondage Club connection failed", error);
     });
     if (host) host.hidden = false;
+    if (this.#openOnAdmission) {
+      this.#openOnAdmission = false;
+      this.#linkChat.open();
+    }
     this.#logger.info(`KikiLink ${this.version} ready`);
   }
 

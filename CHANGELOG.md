@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.18
+
+- The KikiLink administrator can issue temporary and permanent bans by BC member number and lift them from Settings.
+- Banned members see the administrator, reason and duration when opening KikiLink. Temporary bans expire automatically.
+- KikiLink checks addon access at startup and periodically, including when Cloud sync is paused. Cloud sign-in is required to read a private ban notice.
+
 ## 2.0.17
 
 - Centered the window controls. Diagonal arrows point out to maximize KikiLink and in to restore the previous window size.

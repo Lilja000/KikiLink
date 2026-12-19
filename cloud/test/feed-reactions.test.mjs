@@ -33,7 +33,7 @@ test("Schema 011 preserves both reaction targets, original dates and the Feature
     assert.throws(() => db.run("INSERT INTO reactions VALUES('post',5,101,'fire',123)"), /UNIQUE/);
     assert.throws(() => db.run("INSERT INTO reactions VALUES('post',6,101,'arbitrary',123)"), /CHECK/);
     db.migrate();
-    assert.equal(db.get("SELECT COUNT(*) AS count FROM schema_migrations").count, 13);
+    assert.equal(db.get("SELECT COUNT(*) AS count FROM schema_migrations").count, 14);
     assert.deepEqual(db.all("SELECT * FROM reactions ORDER BY target_type"), original);
   } finally { db.close(); }
 });
