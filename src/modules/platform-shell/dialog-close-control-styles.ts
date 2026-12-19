@@ -1,6 +1,6 @@
 // Dialog headers use the same close glyph. Search clear and removal actions live
 // inside fields or rows, outside this header-button contract.
-const dialogClose = `:host(#kikilink-root) :is(
+const dialogClose = `:host(:is(#kikilink-root, #kikilink-access)) :is(
   :is(dialog, [role="dialog"])
     :is(header, .kl-dialog-header, .kl-feed-upcoming-actions, .kl-launcher-menu-heading) >
     button[aria-label]:has(> svg[data-icon="close"]:only-child),

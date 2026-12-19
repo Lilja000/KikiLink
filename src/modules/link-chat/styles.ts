@@ -16,13 +16,8 @@ export function withTextScale(css: string): string {
   );
 }
 
-export const LINK_CHAT_STYLES = `
-${MENTION_PICKER_STYLES}
-${TEXT_FORMAT_STYLES}
-${MESSAGE_INTERACTION_STYLES}
-${DATE_SEPARATOR_STYLES}
-.kl-conversation-muted { display:inline-flex; color:var(--kl-muted); flex:none; }
-.kl-conversation-muted svg { width:12px; height:12px; }
+// The access notice uses these same styles in its own lightweight ShadowRoot.
+export const WINDOW_BASE_STYLES = `
 :host {
   --kl-accent: #d71932;
   --kl-accent-strong: #f13749;
@@ -207,7 +202,83 @@ button { color: inherit; }
   width: 100%;
   height: 100%;
   pointer-events: none;
+}`;
+
+export const WINDOW_BUTTON_STYLES = `
+.kl-icon-button,
+.kl-text-button {
+  border: 1px solid var(--kl-border);
+  background: var(--kl-surface-2);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
 }
+
+.kl-icon-button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border-radius: 11px;
+  font-size: 17px;
+}
+
+.kl-text-button {
+  min-height: 40px;
+  padding: 7px 12px;
+  border-radius: 11px;
+  font-weight: 750;
+}
+
+.kl-icon-button:hover,
+.kl-text-button:hover {
+  border-color: var(--kl-border-strong);
+  background: var(--kl-surface-hover);
+}
+.kl-icon-button:active,
+.kl-text-button:active { transform: scale(0.96); }
+.kl-icon-button:disabled,
+.kl-text-button:disabled { opacity: 0.48; cursor: wait; transform: none; }
+.kl-text-button--danger { color: var(--kl-danger); }
+.kl-text-button--primary {
+  border-color: color-mix(in srgb, var(--kl-accent), var(--kl-gold) 24%);
+  background: var(--kl-accent);
+  color: var(--kl-accent-foreground);
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.13);
+}
+.kl-text-button--primary:hover { background: color-mix(in srgb, var(--kl-accent), var(--kl-accent-foreground) 10%); }`;
+
+export const DIALOG_FRAME_STYLES = `
+.kl-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(760px, calc(100vh - 32px));
+  max-height: min(760px, calc(100dvh - 32px));
+  padding: 0;
+  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border: 1px solid var(--kl-border);
+  border-radius: 20px;
+  background: var(--kl-panel-art), var(--kl-panel-bg);
+  color: var(--kl-text);
+  box-shadow: var(--kl-shadow);
+}
+.kl-dialog[open] { display: grid; }
+.kl-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
+.kl-dialog-header { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--kl-border); background: var(--kl-topbar-bg); }
+.kl-dialog-heading { min-width: 0; margin-right: auto; }
+.kl-dialog-title { margin-right: auto; font-family: Georgia, "Times New Roman", serif; font-size: var(--kl-type-lg); font-weight: 700; }
+.kl-dialog-subtitle { margin-top: 2px; color: var(--kl-muted); font-size: var(--kl-type-xs); letter-spacing: 0.035em; }
+.kl-dialog-body { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; overflow: auto; }`;
+
+export const LINK_CHAT_STYLES = `
+${MENTION_PICKER_STYLES}
+${TEXT_FORMAT_STYLES}
+${MESSAGE_INTERACTION_STYLES}
+${DATE_SEPARATOR_STYLES}
+.kl-conversation-muted { display:inline-flex; color:var(--kl-muted); flex:none; }
+.kl-conversation-muted svg { width:12px; height:12px; }
+${WINDOW_BASE_STYLES}
 
 .kl-launcher[data-muted="true"]::after {
   content: "\u2161";
@@ -452,24 +523,7 @@ button { color: inherit; }
 .kl-connection[data-state="ready"] .kl-connection-dot { background: #68d391; box-shadow: 0 0 0 3px rgba(104, 211, 145, 0.16); }
 .kl-connection[data-state="error"] .kl-connection-dot { background: var(--kl-danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--kl-danger), transparent 84%); }
 
-.kl-icon-button,
-.kl-text-button {
-  border: 1px solid var(--kl-border);
-  background: var(--kl-surface-2);
-  cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
-}
-
-.kl-icon-button {
-  width: 40px;
-  height: 40px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  border-radius: 11px;
-  font-size: 17px;
-}
-
+${WINDOW_BUTTON_STYLES}
 .kl-roster-button { position: relative; }
 .kl-roster-count {
   position: absolute;
@@ -488,30 +542,6 @@ button { color: inherit; }
   font-weight: 900;
 }
 
-.kl-text-button {
-  min-height: 40px;
-  padding: 7px 12px;
-  border-radius: 11px;
-  font-weight: 750;
-}
-
-.kl-icon-button:hover,
-.kl-text-button:hover {
-  border-color: var(--kl-border-strong);
-  background: var(--kl-surface-hover);
-}
-.kl-icon-button:active,
-.kl-text-button:active { transform: scale(0.96); }
-.kl-icon-button:disabled,
-.kl-text-button:disabled { opacity: 0.48; cursor: wait; transform: none; }
-.kl-text-button--danger { color: var(--kl-danger); }
-.kl-text-button--primary {
-  border-color: color-mix(in srgb, var(--kl-accent), var(--kl-gold) 24%);
-  background: var(--kl-accent);
-  color: var(--kl-accent-foreground);
-  box-shadow: inset 0 1px rgba(255, 255, 255, 0.13);
-}
-.kl-text-button--primary:hover { background: color-mix(in srgb, var(--kl-accent), var(--kl-accent-foreground) 10%); }
 
 .kl-shell {
   min-width: 0;
@@ -1901,27 +1931,7 @@ button { color: inherit; }
 .kl-check input { accent-color: var(--kl-accent); }
 .kl-counter[data-over="true"] { color: var(--kl-danger); font-weight: 750; }
 
-.kl-dialog {
-  width: min(460px, calc(100vw - 32px));
-  max-height: min(760px, calc(100vh - 32px));
-  max-height: min(760px, calc(100dvh - 32px));
-  padding: 0;
-  overflow: hidden;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  border: 1px solid var(--kl-border);
-  border-radius: 20px;
-  background: var(--kl-panel-art), var(--kl-panel-bg);
-  color: var(--kl-text);
-  box-shadow: var(--kl-shadow);
-}
-.kl-dialog[open] { display: grid; }
-.kl-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
-.kl-dialog-header { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border-bottom: 1px solid var(--kl-border); background: var(--kl-topbar-bg); }
-.kl-dialog-heading { min-width: 0; margin-right: auto; }
-.kl-dialog-title { margin-right: auto; font-family: Georgia, "Times New Roman", serif; font-size: var(--kl-type-lg); font-weight: 700; }
-.kl-dialog-subtitle { margin-top: 2px; color: var(--kl-muted); font-size: var(--kl-type-xs); letter-spacing: 0.035em; }
-.kl-dialog-body { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; overflow: auto; }
+${DIALOG_FRAME_STYLES}
 /* Profile fields keep their natural height when the keyboard reduces the
    dialog. The body scrolls; individual fields and disclosures must not shrink. */
 .kl-presence-body { min-width: 0; display: flex; flex-direction: column; }

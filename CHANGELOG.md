@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.19
+
+- The access notice now uses the KikiLink dialog style, theme and text size. The reason, duration and local expiration time have separate labels.
+- Appeal ban sends a private request to the administrator through Cloud. You can submit one appeal per active ban and see its status in the notice.
+- You can move the launcher with a mouse, touch or pen while access is restricted. The position is remembered per account on this device.
+
 ## 2.0.18
 
 - The KikiLink administrator can issue temporary and permanent bans by BC member number and lift them from Settings.

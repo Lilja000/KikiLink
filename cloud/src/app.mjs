@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Auth, apiError } from "./auth.mjs";
-import { ADDON_ADMIN, registerAddonBans } from "./addon-bans.mjs";
+import { ADDON_ADMIN, isAddonAppeal, registerAddonBans } from "./addon-bans.mjs";
 import { Social } from "./social.mjs";
 import { GroupLive } from "./group-live.mjs";
 import { Feed } from "./feed.mjs";
@@ -145,7 +145,7 @@ export function createApp({
     ].includes(route);
     const publicUserCount = route === "/v1/stats/users" && (req.method === "GET" || req.method === "HEAD");
     if (!publicAuth && !publicUserCount) {
-      req.identity = auth.authenticate(req.headers.authorization, origin, route === "/v1/addon/notice");
+      req.identity = auth.authenticate(req.headers.authorization, origin, route === "/v1/addon/notice" || isAddonAppeal(req));
       if (!config.communityEnabled && (/^\/v1\/(capabilities|relationships|mailbox|direct|read-cursors|preferences|compatibility)(?:\/|$)/u.test(route ?? "") || route === "/v1/feed/unread"))
         requireThat(false, 404, "community_unavailable");
       auth.rate(`read:${req.identity.member}`, 180, MINUTE);

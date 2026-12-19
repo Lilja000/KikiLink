@@ -110,7 +110,7 @@ describe("published userscript runtime", () => {
       evaluatePublishedUserscript();
       await vi.waitFor(() => expect(document.getElementById("kikilink-access")).not.toBeNull());
       const notice = document.getElementById("kikilink-access")!.shadowRoot!;
-      notice.querySelector<HTMLButtonElement>(".launcher")!.click();
+      notice.querySelector<HTMLButtonElement>(".kl-launcher")!.click();
       await vi.waitFor(() => expect(notice.querySelector("section")?.textContent).toContain("Access restricted"));
       expect(document.getElementById("kikilink-root")).toBeNull();
     });

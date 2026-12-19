@@ -6,6 +6,7 @@ const owner = 72385;
 const route = "/v1/admin/addon-bans";
 const access = "/v1/addon/access";
 const notice = "/v1/addon/notice";
+const appeal = "/v1/addon/appeal";
 const reason = "Повторный спам <b>проверка</b>";
 const ban = { action: "ban", revision: null, reason, durationMinutes: 45 };
 async function setup(t) {
@@ -28,6 +29,61 @@ test("Only the verified KikiLink owner can manage bans, even on a server with ot
     assert.equal((await f.request("PUT", route + "/101", { ...ban, ...change }, owner)).statusCode, 400);
   }
   assert.equal((await f.request("POST", "/v1/moderation/users/72385/suspend", { reason }, 606)).statusCode, 403);
+});
+
+test("A private appeal belongs to one active ban and only the owner can decide it", async t => {
+  const f = await setup(t);
+  const path = route + "/101";
+  const current = await f.ok("PUT", path, { ...ban, durationMinutes: null }, owner);
+  const { revision } = current;
+  const message = "Please review this incident.";
+  const request = { revision, message };
+  const decision = { revision, action: "uphold" };
+  assert.equal((await f.request("PUT", path, decision, owner)).statusCode, 409);
+  assert.equal((await f.request("PUT", appeal, request)).statusCode, 401);
+  assert.equal((await f.request("PUT", appeal, request, 202)).statusCode, 409);
+  assert.equal((await f.request("PUT", appeal, { ...request, memberNumber: 101 }, 202)).statusCode, 400);
+  const results = await Promise.all([message, "Another message"].map(message =>
+    f.request("PUT", appeal, { revision, message }, 101)));
+  assert.deepEqual(results.map(r => r.statusCode).sort(), [200, 409]);
+  const saved = results.find(r => r.statusCode === 200).json().ban.appeal;
+  assert.equal(saved.declinedAt, null);
+  assert.equal((await f.ok("GET", route, undefined, owner)).items[0].ban.appeal.message, saved.message);
+  assert.equal((await f.ok("GET", path, undefined, owner)).ban.appeal.message, saved.message);
+  assert.ok(!f.db.get("SELECT details FROM addon_bans WHERE member_number=101").details.includes(saved.message));
+  assert.equal((await f.request("PUT", path, decision, 606)).statusCode, 403);
+  assert.equal((await f.request("GET", route, undefined, 606)).statusCode, 403);
+  assert.equal((await f.ok("GET", notice, undefined, 202)).ban, null);
+  f.advance(1000);
+  const { ban: reviewed } = await f.ok("PUT", path, decision, owner);
+  assert.equal(reviewed.appeal.declinedAt, saved.submittedAt + 1000);
+  assert.deepEqual((await f.ok("GET", notice, undefined, 101)).ban, reviewed);
+  assert.deepEqual((await f.ok("PUT", appeal, { revision, message: saved.message }, 101)).ban, reviewed);
+  assert.equal((await f.request("PUT", "/v1/presence", { status: "online" }, 101)).statusCode, 403);
+  const released = await f.ok("PUT", path, { revision, action: "unban" }, owner);
+  const next = await f.ok("PUT", path, { ...ban, revision: released.revision }, owner);
+  assert.equal(next.ban.appeal, undefined);
+  assert.equal((await f.request("PUT", appeal, request, 101)).statusCode, 409);
+  assert.equal((await f.request("PUT", path, decision, owner)).statusCode, 409);
+});
+
+test("A temporary ban accepts a single validated appeal until expiry", async t => {
+  const f = await setup(t);
+  const { revision } = await f.ok("PUT", route + "/101", { ...ban, durationMinutes: 1 }, owner);
+  for (const message of ["   ", "a".repeat(1001)]) {
+    assert.equal((await f.request("PUT", appeal, { revision, message }, 101)).statusCode, 400);
+  }
+  const request = { revision, message: "  Mistake?  " };
+  const result = await f.ok("PUT", appeal, request, 101);
+  assert.equal(result.ban.appeal.message, "Mistake?");
+  assert.equal(result.ban.reason, reason);
+  f.advance(500);
+  assert.deepEqual((await f.ok("PUT", appeal, request, 101)).ban, result.ban);
+  f.advance(59500);
+  assert.equal((await f.request("PUT", appeal, request, 101)).statusCode, 409);
+  assert.equal((await f.ok("GET", notice, undefined, 101)).ban, null);
+  await f.cleanup();
+  assert.equal(f.db.get("SELECT details FROM addon_bans WHERE member_number=101").details, null);
 });
 
 test("Existing and renewed sessions can only read their own notice until server expiry", async t => {
