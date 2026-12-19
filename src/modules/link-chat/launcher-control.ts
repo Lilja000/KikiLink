@@ -96,7 +96,15 @@ export class LauncherControl {
     this.#release();
     if (drag.moved) this.#suppressUntil = Date.now() + 500;
     if (!commit) { this.position(); return; }
-    if (!drag.moved) return;
+    if (!drag.moved) {
+      // Browsers can drop the next synthetic click after a fast touch drag.
+      // Handle a completed tap here and consume its optional follow-up click.
+      if (event.pointerType === "touch") {
+        this.#suppressUntil = Date.now() + 500;
+        this.options.toggle();
+      }
+      return;
+    }
     const rect = this.button.getBoundingClientRect();
     const x = fraction(rect.left, window.innerWidth - rect.width);
     const y = fraction(rect.top, window.innerHeight - rect.height);

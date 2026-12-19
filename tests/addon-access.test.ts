@@ -146,6 +146,7 @@ it.each(["mouse", "touch", "pen"])("moves a restricted launcher by %s without op
   expect(icon.style.top).toBe("140px");
   pointer("pointerdown");
   pointer("pointerup");
+  if (pointerType === "touch") expect(notice()?.hidden).toBe(false);
   icon.click();
   await vi.advanceTimersByTimeAsync(0);
   expect(notice()?.hidden).toBe(false);
