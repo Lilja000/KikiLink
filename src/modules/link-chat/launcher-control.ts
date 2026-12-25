@@ -34,6 +34,11 @@ export class LauncherControl {
     button.addEventListener("pointerdown", event => this.#start(event), { signal });
     button.addEventListener("pointermove", event => this.#move(event), { signal });
     button.addEventListener("pointerup", event => this.#end(event, true), { signal });
+    button.addEventListener("touchend", event => {
+      // On short screens a hold can open a menu button directly under the finger.
+      // Cancel the generated click here, before the browser retargets it to the menu.
+      if (this.#ignoreClick && event.cancelable) event.preventDefault();
+    }, { signal, passive: false });
     button.addEventListener("pointercancel", event => this.#end(event, false), { signal });
     button.addEventListener("lostpointercapture", event => this.#end(event, false), { signal });
     button.addEventListener("contextmenu", event => {
