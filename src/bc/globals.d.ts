@@ -286,11 +286,11 @@ declare global {
 
   type BCServerRoomSearchResult =
     | BCServerRoomSearchData[]
-    | { err?: unknown; error?: unknown; value?: BCServerRoomSearchData[] };
+    | BCServerResult<BCServerRoomSearchData[]>;
 
   interface BCServerResult<T = unknown> {
-    ok?: boolean;
-    value?: T;
+    ok?: boolean | (() => boolean);
+    value?: T | null;
     err?: unknown;
     error?: unknown;
   }
