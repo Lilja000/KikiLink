@@ -286,6 +286,7 @@ export interface RosterEntry extends PersonRecord {
 }
 
 export interface BeepEvent {
+  nativeMessageId?: string;
   direction: MessageDirection;
   peerNumber: number;
   peerName: string;
@@ -345,6 +346,7 @@ export interface KikiLinkEvents {
   "bc:room-member-left": { memberNumber: number };
   "beep:received": BeepEvent;
   "beep:sent": BeepEvent;
+  "beep:reactions": { peerNumber: number; messageId: string };
   "bc:online-friends": { friends: OnlineFriend[]; receivedAt: number };
   "bc:protocol": KikiLinkProtocolEvent;
   "link-chat:updated": { peerNumber: number };

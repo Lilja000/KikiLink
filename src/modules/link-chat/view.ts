@@ -2881,6 +2881,24 @@ export class LinkChatView {
     if (this.#workspaceView === "music") void this.#renderMusicPage();
   }
 
+  onBeepReactions(peerNumber: number, messageId: string): void {
+    if (peerNumber !== this.#activePeer) return;
+    for (const bubble of this.#messages.querySelectorAll<HTMLElement>("[data-native-message-id]")) {
+      if (bubble.dataset.nativeMessageId === messageId) this.#renderBeepReactions(bubble, peerNumber, messageId);
+    }
+  }
+
+  #renderBeepReactions(bubble: HTMLElement, peerNumber: number, messageId: string): void {
+    const reactions = this.adapter.getBeepReactions?.(peerNumber, messageId) ?? [];
+    bubble.querySelector(".kl-message-reactions")?.remove();
+    if (!reactions.length) return;
+    const row = element("div", { className: "kl-message-reactions", ariaLabel: "BC Beep reactions" });
+    for (const { emoji, count } of reactions) {
+      row.append(element("span", { className: "kl-message-reaction", text: `${emoji} ${count}` }));
+    }
+    bubble.append(row);
+  }
+
   async onMessage(
     peerNumber: number,
     incoming: boolean,
@@ -12166,23 +12184,36 @@ export class LinkChatView {
   #roomsWithLiveFriends(): BCLobbyRoom[] {
     // Native room search remains the only directory source. A complete, fresh friend snapshot
     // can update its social counts locally without refreshing/scraping room availability.
-    const native = this.#platformUi
-      ? this.#lobbyRooms.map(room => ({ ...room, friends: room.friends.filter(friend => !this.#peopleRestricted(friend.memberNumber)) }))
-      : this.#lobbyRooms;
+    let currentKey = "";
+    const here = new Set<number>();
+    let newerFriends: Map<string, KnownContact[]> | undefined;
     try {
-      if (!this.adapter.hasOnlineFriendSnapshot?.() || !nativeFriendSnapshotIsFresh(this.adapter)) return native;
-      const byRoom = new Map<string, KnownContact[]>();
-      for (const friend of this.adapter.getOnlineFriends()) {
-        if (this.#platformUi && this.#peopleRestricted(friend.memberNumber)) continue;
-        const name = playerRoom({ presence: this.presence.get(friend.memberNumber) });
-        if (!name) continue;
-        const key = roomKey(name);
-        const group = byRoom.get(key) ?? [];
-        group.push({ memberNumber: friend.memberNumber, memberName: this.adapter.getMemberName(friend.memberNumber) });
-        byRoom.set(key, group);
+      currentKey = roomKey(this.adapter.getCurrentRoomName?.() ?? "");
+      if (currentKey) {
+        for (const member of this.adapter.getRoomCharacters?.() ?? []) here.add(member.memberNumber);
       }
-      return this.#lobbyRooms.map((room) => ({ ...room, friends: byRoom.get(roomKey(room.name)) ?? [] }));
-    } catch { return native; }
+      if (this.adapter.hasCompleteOnlineFriendSnapshot?.() && nativeFriendSnapshotIsFresh(this.adapter) &&
+          this.adapter.getOnlineFriendsUpdatedAt() > this.#lobbyUpdatedAt) {
+        const byRoom = new Map<string, KnownContact[]>();
+        for (const friend of this.adapter.getOnlineFriends()) {
+          if (this.#platformUi && this.#peopleRestricted(friend.memberNumber)) continue;
+          const name = playerRoom({ presence: this.presence.get(friend.memberNumber) });
+          if (!name) continue;
+          const key = roomKey(name);
+          const group = byRoom.get(key) ?? [];
+          group.push({ memberNumber: friend.memberNumber, memberName: this.adapter.getMemberName(friend.memberNumber) });
+          byRoom.set(key, group);
+        }
+        newerFriends = byRoom;
+      }
+    } catch { /* Keep the native directory if BC is refreshing its roster. */ }
+    return this.#lobbyRooms.map(room => {
+      const key = roomKey(room.name);
+      const friends = newerFriends ? newerFriends.get(key) ?? [] : room.friends;
+      return { ...room, friends: friends.filter(friend =>
+        (key === currentKey || !here.has(friend.memberNumber)) &&
+        (!this.#platformUi || !this.#peopleRestricted(friend.memberNumber))) };
+    });
   }
 
   #renderCurrentRoomCard(room: BCLobbyRoom | undefined, name: string): void {
@@ -12194,7 +12225,7 @@ export class LinkChatView {
     } catch { /* A guarded native roster. */ }
     const favorite = this.settings.getSection("linkRoom").favoriteRoomNames.some(value => roomKey(value) === roomKey(name));
     const signature = JSON.stringify([name, this.#lobbyOwner, favorite, this.settings.getSection("linkRoster").enabled, room?.memberCount, room?.memberLimit,
-      room?.description, room?.locked, room?.canJoin, room?.language, room?.creator, room?.mapType, room?.privateRoom,
+      room?.description, room?.locked, room?.canJoin, room?.language, room?.creator, room?.mapType, room?.privateRoom, room?.unlisted,
       players.map((player) => [player.memberNumber, player.memberName])]);
     if (this.#currentRoomCard.dataset.signature === signature) return;
     this.#currentRoomCard.dataset.signature = signature;
@@ -12364,7 +12395,7 @@ export class LinkChatView {
       return false;
     }
     const facts: Array<[string, string | undefined]> = [
-      ["Visibility", room.privateRoom ? "Private" : "Public"],
+      ["Visibility", lobbyVisibilityLabel(room)],
       ["Language", lobbyLanguageLabel(room.language)], ["Occupancy", `${room.memberCount}/${room.memberLimit}`],
       ["Availability", room.memberCount >= room.memberLimit ? "Full" : room.canJoin ? "Open" : "Locked"],
       ["Creator", room.creator], ["Room view", lobbyMapTypeLabel(room.mapType)],
@@ -12383,7 +12414,7 @@ export class LinkChatView {
     if (flags.title === label) return;
     flags.title = label;
     if (!this.#platformUi || !room) { flags.textContent = label; return; }
-    flags.replaceChildren(element("span", {}, kikiIcon(room.privateRoom ? "lock" : "globe"), room.privateRoom ? "Private" : "Public"),
+    flags.replaceChildren(element("span", {}, kikiIcon(room.privateRoom ? "lock" : "globe"), lobbyVisibilityLabel(room)),
       ...(room.language ? [element("span", { text: lobbyLanguageLabel(room.language) })] : []));
   }
 
@@ -17974,6 +18005,10 @@ export class LinkChatView {
       this.#platformUi ? element("div", { className: "kl-chat-message-heading" }, author, meta) : null,
       body, this.#platformUi ? null : meta);
     if (message.cloudId) this.#directReactions?.attach(message.cloudId, bubble);
+    else if (message.nativeMessageId) {
+      bubble.dataset.nativeMessageId = message.nativeMessageId;
+      this.#renderBeepReactions(bubble, message.peerNumber, message.nativeMessageId);
+    }
     if (body.querySelector(".kl-message-media")) bubble.dataset.media = "true";
     const row = element("div", { className: "kl-message-row kl-message-line kl-message-interaction" },
       this.#platformUi ? element("div", { className: "kl-chat-message-avatar-cell" }) : null, bubble, actions);
@@ -21982,9 +22017,14 @@ function lobbyMapTypeLabel(value: string): string {
   return `Map mode: ${value.trim()}`;
 }
 
+function lobbyVisibilityLabel(room: BCLobbyRoom): string {
+  if (room.unlisted) return "Unlisted";
+  return room.privateRoom ? "Private" : "Public";
+}
+
 function lobbyRoomFlags(room: BCLobbyRoom): string {
   return [room.language, room.creator ? `by ${room.creator}` : "", lobbyMapTypeLabel(room.mapType),
-    room.locked ? "Locked" : "", room.privateRoom ? "Private" : ""].filter(Boolean).join(" · ") || "Public room";
+    room.locked ? "Locked" : "", room.privateRoom ? lobbyVisibilityLabel(room) : ""].filter(Boolean).join(" · ") || "Public room";
 }
 
 function rosterRelationshipLabel(relationship: PlayerRelationship): string {

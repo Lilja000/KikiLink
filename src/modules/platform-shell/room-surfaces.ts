@@ -104,7 +104,7 @@ export class RoomOverview {
               element("span", { text: room.language || "—" }),
               element("span", { text: `${snapshot.players.length} / ${room.limit}`, ariaLabel: `${snapshot.players.length} of ${room.limit} places` }),
               element("span", { text: locked ? "Locked" : "Open" }),
-              ...(privateRoom ? [element("span", { text: "Private" })] : [])))),
+              ...(privateRoom ? [element("span", { text: room.visibility.length ? "Private" : "Unlisted" })] : [])))),
           ...(room.description ? [element("p", { className: "kl-room-overview-description", text: room.description })] : []),
           element("div", { className: "kl-room-overview-actions" },
             element("button", { className: "kl-text-button kl-text-button--primary", type: "button", text: "Back to game", onClick: this.actions.backToGame }),

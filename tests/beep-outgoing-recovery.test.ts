@@ -24,6 +24,7 @@ beforeEach(() => {
   globalThis.FriendListBeepLog = [];
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   Object.defineProperty(window, "bcModSdk", { configurable: true, value: liveSdk });
   sendHook = undefined;
   for (const key of ["Player", "ChatRoomData", "ServerAccountBeep", "FriendListBeepLog", "ServerSend", "ServerSendBeepMessage", "ServerSocket", "ServerIsLoggedIn"]) {
@@ -40,8 +41,68 @@ function setup() {
   };
   const bus = new EventBus<KikiLinkEvents>(), sent = vi.fn();
   bus.on("beep:sent", sent);
-  return { adapter: new BCAdapter(bus, "1.0.2"), sent, transport };
+  return { adapter: new BCAdapter(bus, "1.0.2"), sent, transport, bus };
 }
+
+it("keeps oversized R135 Beeps off the wire and captures a fitting Beep once with its BC id", async () => {
+  vi.stubGlobal("FriendListBeepLimitMessageText", (text: string) => text.slice(0, 1000));
+  Player.LabelColor = "#AA44CC";
+  globalThis.ServerSendBeepMessage = vi.fn((target: number, message?: string) => {
+    const wire = message + '\n\uf124{"messageColor":"#AA44CC","messageType":"Message","messageId":"native42"}';
+    ServerSend("AccountBeep", { MemberNumber: target, BeepType: "", Message: wire });
+    FriendListBeepLog.push({ MemberNumber: target, MemberName: "Reina", Sent: true, Time: new Date(), Message: wire });
+  });
+  const { adapter, sent, transport } = setup();
+  try {
+    await adapter.start();
+    expect(() => adapter.sendBeep(123, "x".repeat(1000), false)).toThrow("Your draft is kept");
+    expect(ServerSendBeepMessage).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
+    const text = "x".repeat(900);
+    expect(adapter.sendBeep(123, text, false)).toMatchObject({ content: text, nativeMessageId: "native42" });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(sent).not.toHaveBeenCalled();
+    expect(transport).toHaveBeenCalledOnce();
+  } finally { adapter.stop(); }
+});
+
+it("applies native reactions per conversation without creating Beeps, unread messages or AFK triggers", async () => {
+  globalThis.ServerSendBeepMessage = vi.fn();
+  const on = vi.fn();
+  globalThis.ServerSocket = { connected: true, on, off: vi.fn() } as BCServerSocket;
+  const { adapter, bus, sent } = setup();
+  const received = vi.fn(), changed = vi.fn();
+  bus.on("beep:received", received);
+  bus.on("beep:reactions", changed);
+  const reaction = (messageId: string, reactionRemove = false) => "👍\n\uf124" + JSON.stringify({
+    messageType: "Reaction", reactionTo: "native42", reactionEmoji: "👍", messageId, reactionRemove,
+  });
+  const entry = { MemberNumber: 123, MemberName: "Reina", Time: new Date(), Sent: false };
+  FriendListBeepLog.push({ ...entry, Message: 'Hello\n\uf124{"messageType":"Message","messageId":"native42"}' },
+    { ...entry, Message: reaction("before") });
+  try {
+    await adapter.start();
+    expect(adapter.getRecentBeeps()).toMatchObject([{ content: "Hello", nativeMessageId: "native42" }]);
+    expect(adapter.getBeepReactions(123, "native42")).toEqual([{ emoji: "👍", count: 1 }]);
+    expect(adapter.getBeepReactions(456, "native42")).toEqual([]);
+    ServerSend("AccountBeep", { MemberNumber: 123, BeepType: "", Message: reaction("mine") });
+    FriendListBeepLog.push({ ...entry, Sent: true, Message: reaction("mine") });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(adapter.getBeepReactions(123, "native42")).toEqual([{ emoji: "👍", count: 2 }]);
+    const socket = on.mock.calls.find(([key]) => key === "AccountBeep")!;
+    const incoming = socket[1] as (payload: BCServerAccountBeepResponse) => void;
+    incoming({ ...entry, Message: reaction("remove", true) });
+    FriendListBeepLog.push({ ...entry, Message: reaction("remove", true) });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(adapter.getBeepReactions(123, "native42")).toEqual([{ emoji: "👍", count: 1 }]);
+    ServerSend("AccountBeep", { MemberNumber: 123, BeepType: "", Message: reaction("undo", true) });
+    expect(adapter.getBeepReactions(123, "native42")).toEqual([]);
+    expect(adapter.getRecentBeeps()).toHaveLength(1);
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(sent).not.toHaveBeenCalled();
+    expect(received).not.toHaveBeenCalled();
+  } finally { adapter.stop(); }
+});
 
 it("keeps a native draft when the complete BC friend list rules out the recipient", async () => {
   globalThis.Player.FriendList = [];

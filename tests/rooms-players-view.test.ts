@@ -39,7 +39,8 @@ async function setup() {
     isInChatRoom: () => Boolean(currentName), isMemberInCurrentRoom: (id: number) => characters.some(p => p.memberNumber === id),
     isKnownFriend: (id: number) => contacts.some(p => p.memberNumber === id), getPlayerRelationships: () => [],
     getOnlineFriends: () => friends, getOnlineFriend: (id: number) => friends.find(p => p.memberNumber === id),
-    hasOnlineFriendSnapshot: () => true, getOnlineFriendsUpdatedAt: () => fresh ? Date.now() : 1,
+    hasOnlineFriendSnapshot: () => true, hasCompleteOnlineFriendSnapshot: () => true,
+    getOnlineFriendsUpdatedAt: () => fresh ? Date.now() : 1,
     canSendBeep: () => true, isReady: () => true, sendBeep: vi.fn(), sendKikiLinkProtocol: vi.fn(),
     getRoomSearchSpace: () => "X", searchRooms: vi.fn(async () => rooms), joinRoom: vi.fn(async () => undefined),
     getCurrentLobbyRoom: () => currentName ? rooms[0] : undefined,
@@ -256,6 +257,32 @@ describe('Lobbies snapshot filters', () => {
     await vi.waitFor(() => expect(names(f)).toHaveLength(3));
     f.click('.kl-lobby-filter-button');
   };
+  it("keeps newer room friends through stale or partial snapshots and searches the end of long descriptions", async () => {
+    const f = await setup();
+    try {
+      const updated = vi.spyOn(f.adapter, "getOnlineFriendsUpdatedAt").mockReturnValue(Date.now() - 10_000);
+      const complete = vi.spyOn(f.adapter, "hasCompleteOnlineFriendSnapshot");
+      Object.assign(f.rooms[2]!, { friends: [{ memberNumber: 4, memberName: "Recent arrival" }],
+        description: "x".repeat(260) + " orchids", privateRoom: true, unlisted: true });
+      f.click('[data-target="room"]');
+      await vi.waitFor(() => expect(names(f)).toHaveLength(3));
+      expect(f.get('[data-room-name="Favorite"] .kl-lobby-flags').textContent).toContain("Unlisted");
+      f.click('[data-room-filter="friends"]');
+      expect(names(f).sort()).toEqual(["Dungeon", "Favorite"]);
+      const input = f.get<HTMLInputElement>(".kl-lobby-search");
+      input.value = "orchids";
+      input.dispatchEvent(new Event("input"));
+      expect(names(f)).toEqual(["Favorite"]);
+      updated.mockReturnValue(Date.now() + 1);
+      complete.mockReturnValue(false);
+      input.dispatchEvent(new Event("input"));
+      expect(names(f)).toEqual(["Favorite"]);
+      complete.mockReturnValue(true);
+      input.dispatchEvent(new Event("input"));
+      expect(names(f)).toEqual([]);
+      expect(f.adapter.searchRooms).toHaveBeenCalledOnce();
+    } finally { f.view.destroy(); }
+  });
   it('combines Language/Access with Friends and search without additional requests or fabricated rooms', async () => {
     const f = await setup();
     try {

@@ -4,6 +4,7 @@ export const MESSAGE_INTERACTION_STYLES = `
 .kl-message-reactions[hidden] { display: none !important; }
 .kl-message-reaction, .kl-message-reaction-picker>summary { box-sizing: border-box; min-width: 30px; min-height: 30px; padding: 3px 7px; border: 1px solid var(--kl-border); border-radius: 12px; background: var(--kl-surface-2); color: var(--kl-text); font: inherit; font-size: 13px; cursor: pointer; }
 .kl-message-reaction { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif; }
+[data-native-message-id] .kl-message-reaction { display: inline-flex; align-items: center; cursor: default; }
 .kl-message-reaction[aria-pressed="true"] { border-color: var(--kl-gold); background: color-mix(in srgb, var(--kl-gold) 16%, var(--kl-surface-2)); }
 .kl-message-reaction:disabled, .kl-message-reaction-picker>summary[aria-disabled="true"] { opacity: .6; cursor: wait; }
 .kl-message-reaction:focus-visible, .kl-message-reaction-picker>summary:focus-visible { outline: 2px solid var(--kl-gold); outline-offset: 2px; }

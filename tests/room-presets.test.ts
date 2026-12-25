@@ -22,6 +22,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("room presets save / reload / native apply", () => {
+  it("uses BC's current categories and keeps Location and Unlisted on an unrelated edit", () => {
+    vi.stubGlobal("ChatBlockItemList", ["SciFi", "Location"]);
+    ChatRoomData!.BlockCategory = ["Location"];
+    expect(roomOptions().blocks).toEqual(["SciFi", "Location"]);
+    expect(adapter.getCurrentLobbyRoom()).toMatchObject({ privateRoom: true, unlisted: true });
+    const settings = adapter.getRoomAdminSnapshot()!.settings;
+    settings.description = "New description";
+    adapter.applyRoomPreset(settings);
+    expect(ServerSend).toHaveBeenCalledWith("ChatRoomAdmin", expect.objectContaining({
+      Room: expect.objectContaining({ Description: "New description", BlockCategory: ["Location"], Visibility: [] }),
+    }));
+  });
+
   it("defaults missing background modes to crop across settings, presets and native updates while keeping explicit modes", () => {
     ChatRoomData!.Custom = {};
     expect(adapter.getRoomAdminSnapshot()!.customization.sizeMode).toBe(2);

@@ -124,6 +124,7 @@ export class LinkChatModule implements KikiLinkModule {
       }),
       context.bus.on("beep:received", (event) => void this.#capture(event)),
       context.bus.on("beep:sent", (event) => void this.#capture(event)),
+      context.bus.on("beep:reactions", ({ peerNumber, messageId }) => this.#view?.onBeepReactions(peerNumber, messageId)),
       context.bus.on("bc:protocol", (event) => void this.#captureGroupProtocol(event)),
       context.bus.on("link-reactions:notification", (event) =>
         this.#view?.onNotification(event),

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.21
+
+- KikiLink keeps your draft if BC would cut a long Beep short. Native reactions appear on the original message and no longer trigger AFK replies.
+- Pressing Enter twice or switching between Mixed and Male while rooms load now shows the requested results.
+- Lobbies shows Unlisted rooms correctly, searches the full 300-character description and keeps newer friend locations when an older list arrives.
+- Room Manager uses BC's current block categories and preserves Location when you edit room settings.
+
 ## 2.0.20
 
 - Fixed missing rooms in Lobbies and false join errors on BC R135. A failed refresh keeps the last loaded room list.

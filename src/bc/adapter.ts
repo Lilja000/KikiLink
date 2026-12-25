@@ -14,7 +14,7 @@ import type {
   RoomCharacter,
 } from "../core/types";
 import type { EventBus } from "../core/event-bus";
-import { cleanBeepMessageContent } from "./message-content";
+import { cleanBeepMessageContent, nativeBeepTextLimit, parseBeepMessageContent, type BeepReaction } from "./message-content";
 import { isReconnectNotice } from "./reconnect-notice";
 import { legacySelfBeepEchoes } from "./self-beep-echo";
 import { copyRoomMap } from "../core/room-map";
@@ -26,6 +26,7 @@ const READY_POLL_MS = 400;
 const COMPATIBILITY_HOOK_RETRY_MS = 500;
 const SOCKET_REBIND_MS = 2_000;
 const BEEP_LOG_POLL_MS = 1_000;
+const BEEP_REACTION_HISTORY = 500;
 const RECENT_INCOMING_TTL_MS = 10_000;
 const RECENT_OUTGOING_TTL_MS = 10_000;
 const KIKILINK_BEEP_TYPE = "KikiLink";
@@ -46,6 +47,7 @@ interface RecentIncoming {
 
 interface RecentOutgoing {
   fingerprint: string;
+  nativeKey?: string;
   sentAt: number;
   capturedAt: number;
   selfEcho?: { socket: boolean; log: boolean };
@@ -147,6 +149,7 @@ export interface BCLobbyRoom {
   canJoin: boolean;
   locked: boolean;
   privateRoom: boolean;
+  unlisted?: boolean;
   mapType: string;
   friends: BCLobbyFriend[];
 }
@@ -162,6 +165,8 @@ export class BCAdapter {
   readonly #onlineFriends = new Map<number, OnlineFriend>();
   readonly #recentIncoming: RecentIncoming[] = [];
   readonly #recentOutgoing: RecentOutgoing[] = [];
+  readonly #beepReactions = new Map<string, Map<string, Set<BeepEvent["direction"]>>>();
+  readonly #seenReactionIds = new Set<string>();
   readonly #characterOverlayRenderers = new Set<BCCharacterOverlayRenderer>();
   readonly #customActivityIntegrations = new Set<BCCustomActivityIntegration>();
   readonly #installedActivityHooks = new Set<string>();
@@ -185,6 +190,7 @@ export class BCAdapter {
   #hasOnlineFriendSnapshot = false;
   #onlineFriendsComplete = false;
   #onlineFriendsUpdatedAt = 0;
+  #roomSearch: { owner: number; query: string; space: BCRoomSearchSpace; result: Promise<BCLobbyRoom[]> } | undefined;
   #onlineFriendSignature: string | undefined;
   #lastOnlineFriendsRequestAt: number | undefined;
   #transportConnected = false;
@@ -283,6 +289,8 @@ export class BCAdapter {
     this.#beepLogTail = undefined;
     this.#recentIncoming.splice(0);
     this.#recentOutgoing.splice(0);
+    this.#beepReactions.clear();
+    this.#seenReactionIds.clear();
     this.#seenIncomingPayloads = new WeakSet<object>();
     this.#seenRoomProtocolPayloads = new WeakSet<object>();
     this.#hasOnlineFriendSnapshot = false;
@@ -369,6 +377,10 @@ export class BCAdapter {
 
   hasOnlineFriendSnapshot(): boolean {
     return this.#hasOnlineFriendSnapshot;
+  }
+
+  hasCompleteOnlineFriendSnapshot(): boolean {
+    return this.#hasOnlineFriendSnapshot && this.#onlineFriendsComplete;
   }
 
   getOnlineFriendsUpdatedAt(): number { return this.#onlineFriendsUpdatedAt; }
@@ -510,6 +522,10 @@ export class BCAdapter {
     }
     if (!this.canSendBeep()) {
       throw new Error("Bondage Club is reconnecting. Your message has not been sent.");
+    }
+    const limit = nativeBeepTextLimit(message);
+    if (message.length > limit) {
+      throw new Error(`Shorten this BC Beep to ${limit} characters or fewer. Your draft is kept.`);
     }
     if (target !== this.getOwnMemberNumber()) {
       const fresh = nativeFriendSnapshotIsFresh(this);
@@ -706,7 +722,6 @@ export class BCAdapter {
           memberNumber: character.memberNumber,
           memberName: character.memberName,
         }));
-      const visibility = cleanStringArray(ChatRoomData.Visibility, 8, 30);
       const access = cleanStringArray(ChatRoomData.Access, 8, 30);
       return {
         name,
@@ -720,7 +735,7 @@ export class BCAdapter {
             : Math.max(roomCharacters.length + 1, 1),
         canJoin: true,
         locked: access.length > 0 && !access.includes("All"),
-        privateRoom: visibility.length > 0 && !visibility.includes("All"),
+        ...lobbyVisibility(ChatRoomData.Visibility),
         mapType: normalizeLobbyMapType(ChatRoomData.MapType) ||
           (typeof ChatRoomData.MapData === "object" && ChatRoomData.MapData !== null ? "Always" : "Never"),
         friends,
@@ -939,14 +954,36 @@ export class BCAdapter {
     query = "",
     space: BCRoomSearchSpace = this.getRoomSearchSpace(),
   ): Promise<BCLobbyRoom[]> {
+    const normalizedQuery = query.trim().slice(0, 40).toLocaleUpperCase();
+    const owner = this.getOwnMemberNumber();
+    const searchSpace = normalizeRoomSearchSpace(space);
+    // BC resolves every pending listener on the next ChatRoomSearchResult,
+    // even if the request was for another space. Only one can be in flight.
+    while (this.#roomSearch) {
+      const active = this.#roomSearch;
+      if (active.owner === owner && active.query === normalizedQuery && active.space === searchSpace) {
+        return active.result;
+      }
+      await active.result.catch(() => undefined);
+    }
+    if (this.#stopped || owner !== this.getOwnMemberNumber()) throw new Error("Room search cancelled");
+    const result = this.#requestRooms(normalizedQuery, searchSpace);
+    this.#roomSearch = { owner, query: normalizedQuery, space: searchSpace, result };
+    try {
+      return await result;
+    } finally {
+      this.#roomSearch = undefined;
+    }
+  }
+
+  async #requestRooms(normalizedQuery: string, space: BCRoomSearchSpace): Promise<BCLobbyRoom[]> {
     if (typeof ServerRoomSearch !== "function") {
       throw new Error("Bondage Club's room search is still loading");
     }
-    const normalizedQuery = query.trim().slice(0, 40).toLocaleUpperCase();
     const request: BCServerRoomSearchRequest = {
       Query: normalizedQuery,
       Language: "",
-      Space: normalizeRoomSearchSpace(space),
+      Space: space,
       Game: "",
       FullRooms: true,
       ShowLocked: true,
@@ -1837,6 +1874,7 @@ export class BCAdapter {
           // may translate or format the text before this boundary, so correlate
           // the first ordinary packet by this synchronous helper call and peer.
           submission.handedOff = true;
+          if (event.nativeMessageId) submission.event.nativeMessageId = event.nativeMessageId;
         } else this.#captureOutgoing(event, "transport");
       }
     } catch (error) {
@@ -1880,6 +1918,44 @@ export class BCAdapter {
       ? FriendListBeepLog : [];
     this.#beepLogCursor = log.length;
     this.#beepLogTail = log.at(-1);
+    for (const entry of log.slice(-BEEP_REACTION_HISTORY)) {
+      try {
+        if (!Number.isSafeInteger(entry.MemberNumber)) continue;
+        const { reaction } = parseBeepMessageContent(entry.Message);
+        if (reaction) this.#recordBeepReaction(entry.MemberNumber, entry.Sent ? "outgoing" : "incoming", reaction, false);
+      } catch { /* Skip inaccessible native log entries. */ }
+    }
+  }
+
+  getBeepReactions(peerNumber: number, messageId: string): { emoji: string; count: number }[] {
+    const reactions = this.#beepReactions.get(`${peerNumber}:${messageId}`);
+    return reactions ? Array.from(reactions, ([emoji, senders]) => ({ emoji, count: senders.size })) : [];
+  }
+
+  #recordBeepReaction(peerNumber: number, direction: BeepEvent["direction"], reaction: BeepReaction, notify = true): void {
+    // Socket/transport hooks can run ahead of the same entries in the native log.
+    // Replaying an earlier add after a removal would put the emoji back.
+    if (reaction.messageId) {
+      const eventKey = `${peerNumber}:${direction}:${reaction.messageId}`;
+      if (this.#seenReactionIds.has(eventKey)) return;
+      this.#seenReactionIds.add(eventKey);
+      if (this.#seenReactionIds.size > BEEP_REACTION_HISTORY) this.#seenReactionIds.delete(this.#seenReactionIds.values().next().value!);
+    }
+    const key = `${peerNumber}:${reaction.reactionTo}`;
+    const reactions = this.#beepReactions.get(key) ?? new Map<string, Set<BeepEvent["direction"]>>();
+    const senders = reactions.get(reaction.reactionEmoji) ?? new Set<BeepEvent["direction"]>();
+    if (reaction.reactionRemove) {
+      if (!senders.delete(direction)) return;
+      if (!senders.size) reactions.delete(reaction.reactionEmoji);
+      if (!reactions.size) this.#beepReactions.delete(key);
+    } else {
+      if (senders.has(direction)) return;
+      senders.add(direction);
+      reactions.set(reaction.reactionEmoji, senders);
+      this.#beepReactions.set(key, reactions);
+      if (this.#beepReactions.size > BEEP_REACTION_HISTORY) this.#beepReactions.delete(this.#beepReactions.keys().next().value!);
+    }
+    if (notify) this.bus.emit("beep:reactions", { peerNumber, messageId: reaction.reactionTo });
   }
 
   #captureNewBeepLogEntries(): void {
@@ -1913,6 +1989,12 @@ export class BCAdapter {
 
   #normalizeBeepLogEntry(entry: BCFriendListBeepLogMessage, retainEnvelope = false): BeepEvent | null {
     if (!entry || !Number.isSafeInteger(entry.MemberNumber)) return null;
+    const parsed = parseBeepMessageContent(entry.Message);
+    if (parsed.reaction) {
+      if (!retainEnvelope) this.#recordBeepReaction(entry.MemberNumber, entry.Sent ? "outgoing" : "incoming", parsed.reaction);
+      return null;
+    }
+    const nativeMessageId = parsed.messageId ?? (entry.Id && /^[a-zA-Z0-9]{1,32}$/u.test(entry.Id) ? entry.Id : undefined);
     if (isReconnectNotice({ direction: entry.Sent ? "outgoing" : "incoming", peerNumber: entry.MemberNumber,
       content: entry.Message ?? "", roomName: entry.ChatRoomName }, this.getOwnMemberNumber())) return null;
     const timestamp = new Date(entry.Time).getTime();
@@ -1925,7 +2007,8 @@ export class BCAdapter {
         this.getMemberNickname(entry.MemberNumber) ??
         cleanName(entry.MemberName) ??
         `Member ${entry.MemberNumber}`,
-      content: retainEnvelope && typeof entry.Message === "string" ? entry.Message : cleanBeepMessageContent(entry.Message),
+      content: retainEnvelope && typeof entry.Message === "string" ? entry.Message : parsed.content,
+      ...(nativeMessageId ? { nativeMessageId } : {}),
       sentAt,
       includeRoom: roomName !== undefined,
       ...(roomName !== undefined ? { roomName } : {}),
@@ -1964,8 +2047,9 @@ export class BCAdapter {
     this.#pruneRememberedOutgoing();
     if (source === "log") {
       const fingerprint = outgoingFingerprint(event);
+      const nativeKey = event.nativeMessageId && `${event.peerNumber}:${event.nativeMessageId}`;
       const index = this.#recentOutgoing.findIndex(candidate =>
-        !candidate.logObserved && candidate.fingerprint === fingerprint &&
+        !candidate.logObserved && (nativeKey && candidate.nativeKey ? candidate.nativeKey === nativeKey : candidate.fingerprint === fingerprint) &&
         Math.abs(candidate.sentAt - event.sentAt) <= RECENT_OUTGOING_TTL_MS,
       );
       if (index >= 0) {
@@ -1986,6 +2070,7 @@ export class BCAdapter {
   #rememberOutgoing(event: BeepEvent): RecentOutgoing {
     const record: RecentOutgoing = {
       fingerprint: outgoingFingerprint(event),
+      ...(event.nativeMessageId ? { nativeKey: `${event.peerNumber}:${event.nativeMessageId}` } : {}),
       sentAt: event.sentAt,
       capturedAt: Date.now(),
       ...(event.peerNumber === this.getOwnMemberNumber() ? { selfEcho: { socket: false, log: false } } : {}),
@@ -2017,6 +2102,11 @@ export class BCAdapter {
   #normalizeIncoming(data: BCServerAccountBeepResponse): BeepEvent | null {
     if (!data || (data.BeepType != null && data.BeepType !== "")) return null;
     if (!Number.isSafeInteger(data.MemberNumber) || typeof data.MemberName !== "string") return null;
+    const parsed = parseBeepMessageContent(data.Message);
+    if (parsed.reaction) {
+      this.#recordBeepReaction(data.MemberNumber, "incoming", parsed.reaction);
+      return null;
+    }
     if (isReconnectNotice({ direction: "incoming", peerNumber: data.MemberNumber,
       content: data.Message ?? "", roomName: data.ChatRoomName }, this.getOwnMemberNumber())) return null;
 
@@ -2025,7 +2115,8 @@ export class BCAdapter {
       direction: "incoming",
       peerNumber: data.MemberNumber,
       peerName: this.getMemberNickname(data.MemberNumber) ?? data.MemberName,
-      content: cleanBeepMessageContent(data.Message),
+      content: parsed.content,
+      ...(parsed.messageId ? { nativeMessageId: parsed.messageId } : {}),
       sentAt: Date.now(),
       includeRoom: roomName !== undefined,
       ...(roomName !== undefined ? { roomName } : {}),
@@ -2149,13 +2240,19 @@ export class BCAdapter {
   ): BeepEvent | null {
     if (!Number.isSafeInteger(target) || target < 0) return null;
 
+    const parsed = parseBeepMessageContent(message);
+    if (parsed.reaction) {
+      this.#recordBeepReaction(target, "outgoing", parsed.reaction);
+      return null;
+    }
     const includeRoom = options?.includeRoom === true;
     const roomName = includeRoom && typeof ChatRoomData?.Name === "string" ? ChatRoomData.Name : undefined;
     return {
       direction: "outgoing",
       peerNumber: target,
       peerName: this.getMemberName(target),
-      content: cleanBeepMessageContent(message),
+      content: parsed.content,
+      ...(parsed.messageId ? { nativeMessageId: parsed.messageId } : {}),
       sentAt: Date.now(),
       includeRoom,
       ...(roomName !== undefined ? { roomName } : {}),
@@ -2367,6 +2464,12 @@ function cleanMemberNumberArray(value: unknown, limit: number): number[] {
   return [...result];
 }
 
+function lobbyVisibility(roles: unknown, legacyPrivate = false): Pick<BCLobbyRoom, "privateRoom" | "unlisted"> {
+  // An explicit empty list is BC's Unlisted mode. Legacy responses can omit Visibility.
+  if (Array.isArray(roles) && roles.length === 0) return { privateRoom: true, unlisted: true };
+  return { privateRoom: legacyPrivate || (Array.isArray(roles) && !roles.includes("All")) };
+}
+
 function normalizeLobbyRoom(value: BCServerRoomSearchData): BCLobbyRoom | undefined {
   try {
     if (!value || typeof value !== "object") return undefined;
@@ -2391,18 +2494,17 @@ function normalizeLobbyRoom(value: BCServerRoomSearchData): BCLobbyRoom | undefi
         friendIds.add(memberNumber);
       }
     }
-    const visibility = cleanStringArray(value.Visibility, 8, 30);
     const access = cleanStringArray(value.Access, 8, 30);
     return {
       name,
       ...(cleanText(value.Creator, 80) ? { creator: cleanText(value.Creator, 80) } : {}),
-      description: cleanText(value.Description, 200),
+      description: cleanText(value.Description, 300),
       language: cleanText(value.Language, 12),
       memberCount: boundedInteger(value.MemberCount, 0, 100, 0),
       memberLimit: boundedInteger(value.MemberLimit, 1, 100, 10),
       canJoin: value.CanJoin === true,
       locked: value.Locked === true || (access.length > 0 && !access.includes("All")),
-      privateRoom: value.Private === true || (visibility.length > 0 && !visibility.includes("All")),
+      ...lobbyVisibility(value.Visibility, value.Private),
       mapType: normalizeLobbyMapType(value.MapType),
       friends,
     };
