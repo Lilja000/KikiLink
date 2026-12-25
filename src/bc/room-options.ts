@@ -28,7 +28,9 @@ export function roomOptions(): { games: RoomChoice[]; languages: RoomChoice[]; t
       ? ServerChatRoomSupportedLanguages : ["EN", "DE", "FR", "ES", "CN", "RU", "UA"]).map(choice => ({ ...choice,
         label: ({ EN: "English", DE: "Deutsch", FR: "Français", ES: "Español", CN: "中文", RU: "Русский", UA: "Українська" } as Record<string, string>)[choice.value] ?? choice.label })),
     types: choices(typeof ChatRoomMapViewTypeList !== "undefined" && Array.isArray(ChatRoomMapViewTypeList) ? ChatRoomMapViewTypeList : ["Never", "Hybrid", "Always"]),
-    blocks: ["Medical", "Extreme", "Pony", "SciFi", "ABDL", "Fantasy", "Smoking", "Leashing", "Photos", "Arousal"],
+    blocks: typeof ChatBlockItemList !== "undefined" && Array.isArray(ChatBlockItemList)
+      ? [...ChatBlockItemList]
+      : ["Medical", "Extreme", "Pony", "SciFi", "ABDL", "Fantasy", "Smoking", "Leashing", "Photos", "Arousal", "Location"],
     access: roles(typeof ChatAdminAccessModeValues === "undefined" ? undefined : ChatAdminAccessModeValues,
       typeof ChatAdminAccessModeLabels === "undefined" ? undefined : ChatAdminAccessModeLabels, false),
     visibility: roles(typeof ChatAdminVisibilityModeValues === "undefined" ? undefined : ChatAdminVisibilityModeValues,

@@ -525,6 +525,40 @@ describe("BCAdapter", () => {
     expect(globalThis.ServerRoomJoin).toHaveBeenCalledOnce();
   });
 
+  it("shares repeated Enter and waits for the untagged Mixed result before searching Male", async () => {
+    let respond!: (rooms: BCServerRoomSearchData[]) => void;
+    const search = vi.fn((_request: BCServerRoomSearchRequest | string) =>
+      new Promise<BCServerRoomSearchData[]>(resolve => { respond = resolve; }));
+    globalThis.ServerRoomSearch = search;
+    const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "test");
+    const mixed = adapter.searchRooms("cafe", "X");
+    const repeated = adapter.searchRooms(" CAFE ", "X");
+    const male = adapter.searchRooms("cafe", "M");
+    expect(search).toHaveBeenCalledOnce();
+    const room = { Name: "Mixed Cafe", MemberCount: 2, MemberLimit: 10, Language: "EN", Description: "", CanJoin: true };
+    respond([room]);
+    expect(await mixed).toMatchObject([{ name: "Mixed Cafe" }]);
+    expect(await repeated).toEqual(await mixed);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ Space: "M", Query: "CAFE" }));
+    respond([{ ...room, Name: "Male Cafe" }]);
+    expect(await male).toMatchObject([{ name: "Male Cafe" }]);
+  });
+
+  it("keeps all 300 description characters and distinguishes unlisted from legacy visibility", async () => {
+    const description = "a".repeat(292) + " orchids";
+    const room = { Name: "Orchid", MemberCount: 1, MemberLimit: 10, Language: "EN", Description: description, CanJoin: true };
+    globalThis.ServerRoomSearch = vi.fn(async () => [
+      { ...room, Visibility: [] }, { ...room, Name: "Legacy" }, { ...room, Name: "Friends", Visibility: ["Friend"] },
+    ]);
+    const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "test");
+    const rooms = await adapter.searchRooms();
+    expect(rooms.find(r => r.name === "Orchid")).toMatchObject({ description, privateRoom: true, unlisted: true });
+    expect(rooms.find(r => r.name === "Legacy")?.privateRoom).toBe(false);
+    expect(rooms.find(r => r.name === "Friends")?.privateRoom).toBe(true);
+    expect(rooms.find(r => r.name === "Friends")?.unlisted).toBeFalsy();
+  });
+
   it("rejects a failed Result instead of clearing the lobby list or retrying the search", async () => {
     globalThis.ServerRoomSearch = vi.fn(async () => ({ err: () => true, value: [] }));
     const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "test");

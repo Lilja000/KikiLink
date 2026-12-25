@@ -1,5 +1,6 @@
 declare global {
   interface BCPlayer extends BCCharacter {
+    LabelColor?: string;
     ID?: number;
     CharacterID?: string;
     MemberNumber: number;
@@ -202,6 +203,7 @@ declare global {
 
   var ChatAdminGameList: string[];
   var ServerChatRoomSupportedLanguages: string[];
+  var ChatBlockItemList: string[];
   var ServerChatRoomDescriptionMaxLength: number;
   var ChatRoomMapViewTypeList: string[];
   var ChatAdminAccessModeValues: string[][];
@@ -232,6 +234,7 @@ declare global {
   }
 
   interface BCFriendListBeepLogMessage {
+    Id?: string;
     MemberNumber: number;
     MemberName: string;
     ChatRoomName?: string;
@@ -315,6 +318,8 @@ declare global {
   var ChatRoomCharacter: BCCharacter[];
   var ChatRoomCharacterDrawlist: BCCharacter[];
   var FriendListBeepLog: BCFriendListBeepLogMessage[];
+  var FriendListBeepReactionEmojis: Set<string>;
+  function FriendListBeepLimitMessageText(message: string): string;
   var ServerSocket: BCServerSocket | null;
   var MainCanvas: CanvasRenderingContext2D | HTMLCanvasElement;
   var ChatRoomHideIconState: number;

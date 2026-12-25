@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.21",
+    "date": "2026-12-25",
+    "title": "BC Beeps and room search",
+    "summary": "Long BC Beeps stay in your drafts if they would be cut short. Native reactions appear on the original message.",
+    "highlights": [
+      "You can switch between Mixed and Male or press Enter again while rooms load.",
+      "Lobbies recognizes Unlisted rooms, searches full descriptions and keeps the latest friend locations.",
+      "Editing room settings preserves the Location block."
+    ]
+  },
+  {
     "version": "2.0.20",
     "date": "2026-12-25",
     "title": "Lobby room list fixed",

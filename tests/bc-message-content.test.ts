@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { cleanBeepMessageContent, parseBeepMessageContent } from "../src/bc/message-content";
 
 describe("cleanBeepMessageContent", () => {
+  it("recognizes native reaction changes only when the target, emoji and visible text match", () => {
+    const reaction = { messageType: "Reaction", reactionTo: "msg42", reactionEmoji: "❤️",
+      messageId: "evt42", reactionRemove: true };
+    const wire = "❤️\n\uf124" + JSON.stringify(reaction);
+    expect(parseBeepMessageContent(wire)).toEqual({ content: "❤️", messageId: "evt42", reaction });
+    for (const invalid of ["Keep " + wire, wire.replace("msg42", "bad id"), wire.replace("true", "1"),
+      wire.replaceAll("❤️", "text"), wire.replace("reactionTo", "custom")]) {
+      expect(parseBeepMessageContent(invalid)).toEqual({ content: invalid });
+    }
+  });
+
   it("presents a native BC Reply as the same readable quote used by Direct", () => {
     const snippet = "Earlier message ".repeat(7).trim();
     const trailer = { messageType: "Reply", messageId: "native123", messageColor: "#FFFFFF",
