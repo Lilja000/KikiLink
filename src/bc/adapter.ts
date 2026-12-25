@@ -961,19 +961,11 @@ export class BCAdapter {
       // Keep the older explicit one-argument helper, but never retry a network failure as another signature.
       const response: BCServerRoomSearchResult = await withBCNetworkReason("room-search", () =>
         search.length === 1 ? search(request) : search(normalizedQuery, request));
-      if (
-        response &&
-        !Array.isArray(response) &&
-        typeof response === "object" &&
-        (response.err || response.error)
-      ) {
+      if (!Array.isArray(response) && serverResultFailure(response) !== undefined) {
         throw new Error("Room search returned an error");
       }
-      const value = Array.isArray(response)
-        ? response
-        : response && typeof response === "object" && Array.isArray(response.value)
-          ? response.value
-          : [];
+      const value = Array.isArray(response) ? response : response?.value;
+      if (!Array.isArray(value)) throw new Error("Room search returned an invalid list");
       return value
         .map((candidate) => normalizeLobbyRoom(candidate))
         .filter((candidate): candidate is BCLobbyRoom => candidate !== undefined)
@@ -2312,18 +2304,17 @@ function roomJoinErrorMessage(value: unknown): string {
     : "Bondage Club could not join that room";
 }
 
-/**
- * BC's Result exposes `err` as a boolean getter. A successful native result therefore has
- * `{ ok: true, error: null, err: false }`; `false` is status metadata, not an error payload.
- */
+/** BC R135 uses instance methods for status. Earlier clients expose boolean getters. */
 function serverResultFailure(result: BCServerResult<unknown> | null | undefined): unknown {
   if (!result || typeof result !== "object") return undefined;
   try {
-    const ok = result.ok;
+    const okStatus = result.ok;
+    const errStatus = result.err;
+    const ok = typeof okStatus === "function" ? okStatus.call(result) : okStatus;
+    const err = typeof errStatus === "function" ? errStatus.call(result) : errStatus;
     const error = result.error;
-    const err = result.err;
     if (ok === false) return error ?? (err !== false && err != null ? err : result);
-    if (error != null) return error;
+    if (error != null && error !== false) return error;
     if (err === true) return result;
     // Preserve compatibility with older wrappers that put the failure itself in `err`, while
     // never mistaking the native false getter for a failed request.

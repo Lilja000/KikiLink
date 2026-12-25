@@ -1,5 +1,14 @@
 [
   {
+    "version": "2.0.20",
+    "date": "2026-12-25",
+    "title": "Lobby room list fixed",
+    "summary": "Rooms appear in Lobbies again on BC R135.",
+    "highlights": [
+      "Joining a room now recognizes a successful response from Bondage Club."
+    ]
+  },
+  {
     "version": "2.0.19",
     "date": "2026-12-19",
     "title": "Access notice and launcher",

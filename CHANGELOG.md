@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.20
+
+- Fixed missing rooms in Lobbies and false join errors on BC R135. A failed refresh keeps the last loaded room list.
+
 ## 2.0.19
 
 - The access notice now uses the KikiLink dialog style, theme and text size. The reason, duration and local expiration time have separate labels.

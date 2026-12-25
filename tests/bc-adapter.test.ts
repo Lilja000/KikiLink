@@ -497,6 +497,41 @@ describe("BCAdapter", () => {
     }));
   });
 
+  it("lists and joins a lobby with BC R135 Result methods bound to their instance", async () => {
+    function success<T>(value: T) {
+      return {
+        value,
+        error: null,
+        ok() { return this.error === null; },
+        err() { return this.error !== null; },
+      };
+    }
+    globalThis.Player = { MemberNumber: 999, Name: "Kiki", FriendNames: new Map() };
+    globalThis.ChatRoomData = null;
+    globalThis.ChatRoomCharacter = [];
+    globalThis.ServerPlayerIsInChatRoom = () => Boolean(globalThis.ChatRoomData);
+    globalThis.ServerSend = vi.fn();
+    globalThis.ServerRoomSearch = vi.fn(async () =>
+      success([{ Name: "Garden", Language: "EN", Description: "", MemberCount: 2, MemberLimit: 10, CanJoin: true }]));
+    globalThis.ServerRoomJoin = vi.fn(async (name: string) => {
+      globalThis.ChatRoomData = { Name: name };
+      return success(name);
+    });
+    const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "test");
+    const rooms = await adapter.searchRooms("", "X");
+    expect(rooms).toMatchObject([{ name: "Garden", canJoin: true }]);
+    expect(globalThis.ServerRoomSearch).toHaveBeenCalledOnce();
+    await expect(adapter.joinRoom(rooms[0]!.name)).resolves.toBeUndefined();
+    expect(globalThis.ServerRoomJoin).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a failed Result instead of clearing the lobby list or retrying the search", async () => {
+    globalThis.ServerRoomSearch = vi.fn(async () => ({ err: () => true, value: [] }));
+    const adapter = new BCAdapter(new EventBus<KikiLinkEvents>(), "test");
+    await expect(adapter.searchRooms()).rejects.toThrow("could not refresh");
+    expect(globalThis.ServerRoomSearch).toHaveBeenCalledOnce();
+  });
+
   it("reads the native lobby directory and sorts rooms containing friends first", async () => {
     globalThis.Player = {
       MemberNumber: 999,
