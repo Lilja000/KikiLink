@@ -1047,8 +1047,8 @@ button { color: inherit; }
 
 .kl-launcher {
   position: fixed;
-  /* Above BC's canvas, below other addons' overlay menus. */
-  z-index: 1;
+  /* BC's room search header and filter menu both use z-index 10. */
+  z-index: 11;
   bottom: max(20px, env(safe-area-inset-bottom));
   width: var(--kl-launcher-size, 58px);
   height: var(--kl-launcher-size, 58px);
