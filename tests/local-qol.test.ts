@@ -124,7 +124,13 @@ describe("local FUSAM QoL", () => {
     launcher.dispatchEvent(new PointerEvent("pointerdown", { button: 0, pointerId: 1, pointerType, clientX: 20, clientY: 20 }));
     await vi.advanceTimersByTimeAsync(2_000);
     expect(required<HTMLDialogElement>(h.shadow, ".kl-launcher-menu").open).toBe(true);
-    launcher.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 })); launcher.click();
+    launcher.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+    if (pointerType === "touch") {
+      const release = new Event("touchend", { cancelable: true });
+      launcher.dispatchEvent(release);
+      expect(release.defaultPrevented).toBe(true);
+    }
+    launcher.click();
     expect(required(h.shadow, ".kl-panel").hidden).toBe(true);
     expect(required<HTMLDialogElement>(h.shadow, ".kl-launcher-menu").open).toBe(true);
   });
@@ -138,6 +144,9 @@ describe("local FUSAM QoL", () => {
     await vi.advanceTimersByTimeAsync(600);
     expect(required<HTMLDialogElement>(h.shadow, ".kl-launcher-menu").open).toBe(false);
     launcher.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    const release = new Event("touchend", { cancelable: true });
+    launcher.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(false);
     launcher.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true }));
     expect(required<HTMLDialogElement>(h.shadow, ".kl-launcher-menu").open).toBe(true);
   });

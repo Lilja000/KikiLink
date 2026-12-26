@@ -3,7 +3,7 @@ import type { CloudClient } from "../../cloud/client";
 import { bindClockText } from "../../core/time-format";
 import { element } from "../../utils/dom";
 
-type AccountClient = Pick<CloudClient, "origin" | "memberNumber" | "connected" | "connectionState" | "subscribe" | "request" | "connect" | "logout">;
+type AccountClient = Pick<CloudClient, "origin" | "memberNumber" | "connected" | "connectionState" | "subscribe" | "request" | "connect" | "logout"> & Partial<Pick<CloudClient, "reconnectAt">>;
 
 /** Uses the existing account endpoints; never invents a list of devices or roles. */
 export class CloudAccountSettings {
@@ -20,6 +20,7 @@ export class CloudAccountSettings {
   constructor(readonly client: AccountClient, readonly openReports: () => void) {
     this.#unsubscribe = client.subscribe(kind => {
       if (kind !== "session" && kind !== "connection") return;
+      if (kind === "connection" && !this.#busy) { this.#feedback = ""; this.#failed = false; }
       this.#generation++;this.#review=undefined;this.#pendingReview=undefined;this.#confirmAll=false;
       if (!this.#busy) void this.refresh();
     });
@@ -43,6 +44,7 @@ export class CloudAccountSettings {
       this.#feedback = kind === "connect" ? "Cloud connected." : kind === "all" ? "Signed out on all devices." : "This device is disconnected.";
     } catch(error) {
       if(!current())return;
+      if (kind === "connect" && this.client.reconnectAt) return;
       this.#failed = true;
       this.#feedback = error instanceof AccountControlGenerationError?error.message:kind === "connect" ? "Cloud connection failed. Try again." : "This device is disconnected. Server sign-out could not be confirmed.";
     } finally {
@@ -55,6 +57,8 @@ export class CloudAccountSettings {
     const generation = ++this.#generation,owner=this.client.memberNumber,origin=this.client.origin;
     const connected = this.client.connected;
     const status = element("p", { text: this.#feedback || (connected ? "Connected" : ["connecting", "verifying"].includes(this.client.connectionState) ? "Connecting with your BC account…" : "Cloud is disconnected.") });
+    const retryAt = this.client.reconnectAt;
+    if (!connected && retryAt) status.replaceChildren("Automatic retry at ", bindClockText(element("time"), retryAt, "full-seen"));
     status.setAttribute("role", this.#failed ? "alert" : "status");
     const account = element("section", {}, element("h3", { text: "Cloud" }),
       element("p", { className: "kl-setting-help", text: this.client.origin }),

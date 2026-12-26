@@ -17,7 +17,7 @@ import { CloudSyncPanel, type CloudSyncSurface } from "./cloud-sync-panel";
 
 export type AccountSettingsPage = "cloud" | "sessions" | "privacy" | "audit";
 export const ACCOUNT_SETTINGS_PAGES: AccountSettingsPage[] = ["cloud", "sessions", "privacy", "audit"];
-type Client = Pick<CloudClient, "origin" | "memberNumber" | "connected" | "connectionState" | "subscribe" | "request" | "connect" | "logout"> & Partial<Pick<CloudClient,"rememberBlock">>;
+type Client = Pick<CloudClient, "origin" | "memberNumber" | "connected" | "connectionState" | "subscribe" | "request" | "connect" | "logout"> & Partial<Pick<CloudClient, "rememberBlock" | "reconnectAt">>;
 interface Me { memberNumber: number; expiresAt?: number; apiVersion?: number; features?: Record<string, unknown>; }
 interface AccountSession {
   kind: "device" | "session"; id: string; origin: string; createdAt: number;
@@ -93,6 +93,7 @@ export class AccountSettings {
       if(activity instanceof SafetyActivity)activity.invalidateAccess();
       this.#generation++; this.#review=undefined; this.#me = undefined; this.#profile = undefined; this.#blocks = []; this.#sessions = undefined;
       if (kind === "session" || kind === "connection") this.#clearSessionHistory();
+      if (kind === "connection" && !this.#busy) { this.#feedback = ""; this.#failed = false; }
       if (this.#page === "sessions" || kind === "session" || kind === "connection") this.#dialog.close();
       if (this.#visible) this.#render();
       if (this.#visible && !this.#busy) void this.refresh();
@@ -199,9 +200,13 @@ export class AccountSettings {
     const connecting = ["connecting", "verifying"].includes(this.client.connectionState);
     const connected = this.client.connected;
     const statusTitle = connected ? sync?.paused ? "Sync paused" : "Connected to Cloud" : connecting ? "Connecting…" : "Cloud disconnected";
-    const checked = connected && this.#me && this.#checkedAt
-      ? element("p", { className: "kl-setting-help" }, "Last checked ", this.#time(this.#checkedAt))
-      : this.#note(connected ? "Account details not loaded." : "Account details are unavailable offline.");
+    const retryAt = this.client.reconnectAt;
+    let checked = this.#note(connected ? "Account details not loaded." : "Account details are unavailable offline.");
+    if (!connected && retryAt) {
+      checked = element("p", { className: "kl-setting-help" }, "Automatic retry at ", this.#time(retryAt));
+    } else if (connected && this.#me && this.#checkedAt) {
+      checked = element("p", { className: "kl-setting-help" }, "Last checked ", this.#time(this.#checkedAt));
+    }
     const status = element("section", { className: "kl-account-section kl-cloud-status" },
       element("div", { className: "kl-cloud-status-heading" },
         element("span", { className: "kl-cloud-icon" }, kikiIcon(!connected ? "offline" : sync?.paused ? "pause" : "check")),
@@ -675,6 +680,7 @@ export class AccountSettings {
     } catch(error) {
       if (!current()) return;
       if (kind !== "unblock") this.activity.record(kind === "connect" ? "connection_failed" : kind === "all" ? "sign_out_all_unconfirmed" : "disconnect_unconfirmed");
+      if (kind === "connect" && this.client.reconnectAt) return;
       this.#failed = true;
       this.#feedback = error instanceof AccountControlGenerationError||error instanceof AccountControlUnconfirmedError ? error.message : kind === "connect" ? "Cloud connection failed. Try again." : kind === "unblock" ? "Unblock could not be confirmed. Refresh the list before retrying." : "This device is disconnected. Server sign-out could not be confirmed.";
     } finally {

@@ -40,11 +40,27 @@ export class CloudError extends Error {
 export function isTemporaryCloudReadError(error: unknown): boolean {
   return error instanceof CloudError && (error.status === 408 || error.status === 429 || error.status >= 500 && error.status <= 599);
 }
+
+function retryAfterMs(header: string | null, now: number): number {
+  if (!header) return 0;
+  const delay = /^\d+$/u.test(header) ? Number(header) * 1000 : Date.parse(header) - now;
+  return Number.isFinite(delay) ? Math.min(86_400_000, Math.max(0, delay)) : 0;
+}
+
+// Spread reconnects across clients after an outage, including at the five-minute cap.
+function reconnectDelay(attempt: number): number {
+  const delay = Math.min(270_000, 30_000 * 2 ** Math.min(attempt, 4));
+  return delay + Math.floor(Math.random() * delay / 10);
+}
+
 interface PendingIdentity {
   challengeId: string;
   exchange: string;
   expiresAt: number;
-  retryProof?: { verifierMember: number; wire: string; sent: boolean };
+  verifierMember: number;
+  wire: string;
+  deliveryPending: boolean;
+  proofsSent: number;
 }
 interface CloudSession {
   token: string;
@@ -138,6 +154,7 @@ export class CloudClient {
   #refreshFailures = 0;
   #sessionRejections = 0;
   #sessionRetryAt = 0;
+  #authRetryAfter = 0;
   #rejectedSessionPath: string | undefined;
   #autoStopped = false;
   #connectionState: CloudConnectionState = "idle";
@@ -191,16 +208,8 @@ export class CloudClient {
   #resumeNativeAccount(epoch: number): void {
     if (epoch !== this.#epoch || this.#closed || this.#autoStopped || this.#nativeAccountUnavailable) return;
     if (this.#session && this.#session.expiresAt > this.#now()) return;
-    const delay = this.retryDelay;
-    if (delay > 0) {
-      clearTimeout(this.#refreshTimer);
-      this.#refreshTimer = setTimeout(() => {
-        this.#refreshTimer = undefined;
-        this.#resumeNativeAccount(epoch);
-      }, delay);
-    } else {
-      void this.connect(true).catch(() => {});
-    }
+    if (this.retryDelay > 0) this.#scheduleReconnect(epoch, this.retryDelay);
+    else void this.connect(true).catch(() => {});
   }
   #suspendNativeAccount(): void {
     this.#nativeAccountUnavailable = true;
@@ -295,7 +304,13 @@ export class CloudClient {
     return this.#connectionError;
   }
   /** Remaining circuit-breaker delay; UI retries must not exhaust themselves during it. */
-  get retryDelay(): number { return Math.max(0, this.#retryAt - this.#now(), this.#sessionRetryAt - this.#now()); }
+  get retryDelay(): number {
+    return Math.max(0, Math.max(this.#retryAt, this.#sessionRetryAt, this.#authRetryAfter) - this.#now());
+  }
+  get reconnectAt(): number | undefined {
+    if (this.#closed || this.#autoStopped || this.#nativeAccountUnavailable || this.#connectionState !== "unavailable") return;
+    if (this.#sessionRetryAt > this.#now()) return this.#sessionRetryAt;
+  }
   #setConnection(state: CloudConnectionState, error = ""): void {
     this.#connectionState = state;
     this.#connectionError = error;
@@ -317,21 +332,23 @@ export class CloudClient {
     if (automatic && this.#autoStopped) return Promise.resolve();
     if (this.connected && !refresh) return Promise.resolve();
     if (this.#connectTask) return this.#connectTask;
-    if (automatic && this.#now() < this.#sessionRetryAt)
-      return Promise.reject(new CloudError("cloud_temporarily_unavailable", 503, this.#sessionRetryAt - this.#now()));
+    const earliest = Math.max(this.#authRetryAfter, automatic ? this.#sessionRetryAt : 0);
+    if (this.#now() < earliest)
+      return Promise.reject(new CloudError("cloud_temporarily_unavailable", 503, earliest - this.#now()));
     if (!automatic) this.#autoStopped = false;
+    clearTimeout(this.#refreshTimer);
+    this.#sessionRetryAt = 0;
     const epoch = this.#epoch;
     const task = this.#connect(epoch, automatic)
       .catch((error: unknown) => {
         if (!this.#closed && epoch === this.#epoch) {
-          this.#pending = undefined;
+          this.#recoverConnection(error, epoch);
           this.#setConnection(
             "unavailable",
             error instanceof CloudError
               ? error.code
               : "cloud_temporarily_unavailable",
           );
-          this.#scheduleDeviceRecovery(error, epoch);
         }
         throw error;
       })
@@ -341,19 +358,36 @@ export class CloudClient {
     this.#connectTask = task;
     return task;
   }
-  #scheduleDeviceRecovery(error: unknown, epoch: number): void {
-    // Retry only a transient failure with an existing, unexpired device grant.
-    // Fresh enrollment failures must not turn into repeated BC proof traffic.
-    if (this.#closed || this.#autoStopped || !this.#hasUsableDevice()) return;
-    if (!(error instanceof CloudError) || !(error.status >= 500 || [408, 429].includes(error.status))) return;
-    const delay = Math.max(this.retryDelay, error.retryAfterMs,
-      Math.min(60000, 5000 * 2 ** Math.min(this.#refreshFailures++, 4)));
+  #recoverConnection(error: unknown, epoch: number): void {
+    const expired = error instanceof CloudError && (error.code === "verification_expired" ||
+      error.status === 401 && error.code === "challenge_invalid" && !!this.#pending);
+    const waiting = error instanceof CloudError && error.status === 409 && error.code === "verification_pending";
+    if (!expired && !waiting && !isTemporaryCloudReadError(error)) {
+      this.#pending = undefined;
+      return;
+    }
+    if (expired || !this.verifying) this.#pending = undefined;
+    if (error instanceof CloudError && error.retryAfterMs > 0) this.#authRetryAfter = this.#now() + error.retryAfterMs;
+    const attempt = this.#refreshFailures++;
+    // A quick first renewal can save an active session before the old token expires.
+    const delay = this.#hasUsableDevice() && attempt === 0 ? 5000 : reconnectDelay(attempt);
+    this.#scheduleReconnect(epoch, delay, true);
+  }
+  #scheduleReconnect(epoch: number, delay: number, renew = false): void {
+    const current = () => !this.#closed && !this.#autoStopped && !this.#nativeAccountUnavailable && epoch === this.#epoch;
+    if (!current()) return;
+    const wait = Math.max(this.retryDelay, delay);
+    this.#sessionRetryAt = this.#now() + wait;
     clearTimeout(this.#refreshTimer);
     this.#refreshTimer = setTimeout(() => {
       this.#refreshTimer = undefined;
-      if (this.#closed || this.#autoStopped || epoch !== this.#epoch || !this.#hasUsableDevice()) return;
-      void this.connect(true, true).catch(() => {});
-    }, delay);
+      // A 401 can invalidate an older renewal while it is still unwinding.
+      void (this.#connectTask ?? Promise.resolve()).catch(() => {}).then(() => {
+        if (!current() || (!renew && this.connected)) return;
+        if (this.retryDelay > 0) return this.#scheduleReconnect(epoch, this.retryDelay, renew);
+        return this.connect(true, renew);
+      }).catch(() => {});
+    }, wait);
   }
   #hasUsableDevice(): boolean {
     const device = this.#deviceKey?.device;
@@ -389,7 +423,11 @@ export class CloudClient {
         this.#setConnection("idle");
         return;
       }
-      if (saved && saved !== "paused") this.#deviceKey = saved;
+      if (saved && saved !== "paused") {
+        if (this.#deviceKey?.publicKey.x !== saved.publicKey.x || this.#deviceKey.publicKey.y !== saved.publicKey.y)
+          this.#pending = undefined;
+        this.#deviceKey = saved;
+      }
     }
     if (this.#hasUsableDevice()) {
       try {
@@ -421,7 +459,14 @@ export class CloudClient {
       this.#deviceKey = key;
     }
     this.#setConnection("verifying");
-    await this.beginIdentity();
+    const pending = this.#pending;
+    if (pending && pending.expiresAt > this.#now()) {
+      // A late verifier or lost exchange response only needs a Cloud request.
+      if (pending.proofsSent) return this.finishIdentity();
+      await this.#prepareProof(pending, epoch, [0]);
+    } else {
+      await this.beginIdentity();
+    }
     let pendingReplies = 0;
     for (const delay of this.options.verificationDelays ?? [
       0, 250, 750, 1500, 3000, 5000,
@@ -439,16 +484,14 @@ export class CloudClient {
           throw error;
         // One bounded retry for a first public enrollment whose native Beep
         // raced delivery preparation. Device resumes never send BC proofs.
-        const retry = this.#pending?.retryProof;
-        if (++pendingReplies >= 4 && retry && !retry.sent) {
+        const retry = this.#pending;
+        if (++pendingReplies >= 4 && retry?.deliveryPending && retry.proofsSent === 1) {
           this.#checkEpoch(epoch);
-          if (this.options.isBlocked(retry.verifierMember)) throw new CloudError("verifier_unavailable");
-          retry.sent = true;
-          this.options.sendProof(retry.verifierMember, retry.wire);
+          this.#sendProof(retry);
         }
       }
     }
-    throw new CloudError("verification_unavailable");
+    throw new CloudError("verification_unavailable", 503);
   }
   async #wait(delay: number): Promise<void> {
     const signal = this.#lifetime.signal;
@@ -510,7 +553,7 @@ export class CloudClient {
       false,
     ).catch((error: unknown) => {
       if (error instanceof CloudError && error.status === 401 && error.code === "device_challenge_invalid")
-        throw new CloudError("device_challenge_expired", 503);
+        throw new CloudError("device_challenge_expired", 503, error.retryAfterMs);
       throw error;
     });
     await this.#acceptSession(session, epoch);
@@ -542,6 +585,8 @@ export class CloudClient {
       this.#checkEpoch(epoch);
     }
     this.#refreshFailures = 0;
+    this.#sessionRetryAt = 0;
+    this.#authRetryAfter = 0;
     const previous = this.#session;
     const routineRenewal = previous && previous.expiresAt > this.#now() &&
       session.device && previous.device?.id === session.device.id;
@@ -555,26 +600,27 @@ export class CloudClient {
     if (resumeEvents) this.startEvents();
     clearTimeout(this.#refreshTimer);
     const remaining = session.expiresAt - this.#now();
-    if (session.device)
-      this.#refreshTimer = setTimeout(
-        () => {
-          void this.connect(true, true).catch(() => {});
-        },
-        Math.max(1000, remaining > 60000 ? remaining - 30000 : remaining + 100),
-      );
+    // A session without a remembered device has no proactive renewal. Start
+    // recovery at expiry even when the addon window is closed.
+    const renewIn = session.device && remaining > 60_000 ? remaining - 30_000 : remaining + 100;
+    this.#refreshTimer = setTimeout(() => {
+      this.#refreshTimer = undefined;
+      if (this.#session === session) void this.connect(true, true).catch(() => {});
+    }, Math.max(session.device ? 1000 : 30_000, renewIn));
   }
   #authenticated(path: string): void {
     this.options.onAddonAccess?.(true);
     if (this.#rejectedSessionPath !== path.split("?")[0]) return;
     this.#sessionRejections = 0;
-    this.#sessionRetryAt = 0;
     this.#rejectedSessionPath = undefined;
   }
-  #rejectSession(session: CloudSession | undefined, path: string): void {
+  #rejectSession(session: CloudSession | undefined, path: string, retryAfter = 0): void {
     if (this.#session !== session) return;
+    if (retryAfter > 0) this.#authRetryAfter = Math.max(this.#authRetryAfter, this.#now() + retryAfter);
     const attempt = this.#sessionRejections++;
-    const delay = attempt === 0 ? 0 : Math.min(60000, 5000 * 2 ** Math.min(attempt - 1, 4));
-    this.#sessionRetryAt = this.#now() + delay;
+    const delay = this.#hasUsableDevice()
+      ? attempt === 0 ? 0 : Math.min(300_000, 5000 * 2 ** Math.min(attempt - 1, 6))
+      : reconnectDelay(attempt);
     this.#rejectedSessionPath = path.split("?")[0];
     const epoch = ++this.#epoch;
     this.#session = undefined;
@@ -584,22 +630,9 @@ export class CloudClient {
     this.#clearMedia();
     this.stopEvents(true);
     clearTimeout(this.#refreshTimer);
+    this.#scheduleReconnect(epoch, delay);
     this.#notify("session");
     this.#setConnection("unavailable", "authentication_required");
-    // A rejected access token may precede its local expiry (server restart or
-    // another device renewal). Recover once immediately, then back off if fresh
-    // tokens are also rejected. Device exchange alone does not prove recovery;
-    // the rejecting endpoint must succeed before its backoff is reset.
-    if (!this.#autoStopped && this.#deviceKey?.device && this.#deviceKey.device.expiresAt > this.#now())
-      this.#refreshTimer = setTimeout(() => {
-        this.#refreshTimer = undefined;
-        // An older proactive renewal may still be unwinding after the epoch
-        // change. Do not reuse that invalidated task as the recovery attempt.
-        void (this.#connectTask ?? Promise.resolve()).catch(() => {}).then(() => {
-          if (this.#closed || this.#autoStopped || epoch !== this.#epoch || this.connected) return;
-          return this.connect(true, true);
-        }).catch(() => {});
-      }, delay);
   }
   subscribe(listener: (kind: string, cause?: string) => void): () => void {
     this.#listeners.add(listener);
@@ -622,7 +655,7 @@ export class CloudClient {
     const epoch = this.#epoch;
     this.#check();
     const challenge = await this.request<
-      PendingIdentity & { proof: string; verifierMember: number; delivery?: "pending" }
+      Pick<PendingIdentity, "challengeId" | "exchange" | "expiresAt" | "verifierMember"> & { proof: string; delivery?: "pending" }
     >(
       "POST",
       "/v1/auth/challenges",
@@ -632,7 +665,7 @@ export class CloudClient {
       },
       false,
     );
-    this.#check();
+    this.#checkEpoch(epoch);
     if (
       !/^[a-f0-9-]{36}$/i.test(challenge.challengeId) ||
       !/^[A-Za-z0-9_-]{43}$/.test(challenge.proof) ||
@@ -651,11 +684,18 @@ export class CloudClient {
       challengeId: challenge.challengeId,
       exchange: challenge.exchange,
       expiresAt: challenge.expiresAt,
+      verifierMember: challenge.verifierMember,
+      deliveryPending: challenge.delivery === "pending",
+      wire: JSON.stringify({ t: "cloud-verify", v: 1, challengeId: challenge.challengeId, proof: challenge.proof }),
+      proofsSent: 0,
     };
     this.#pending = pending;
-    if (challenge.delivery === "pending") {
+    await this.#prepareProof(pending, epoch, this.options.proofPreparationDelays ?? [0, 500, 750, 1000, 1500, 2500, 4000]);
+  }
+  async #prepareProof(pending: PendingIdentity, epoch: number, delays: readonly number[]): Promise<void> {
+    if (pending.deliveryPending) {
       let ready = false;
-      for (const delay of this.options.proofPreparationDelays ?? [0, 500, 750, 1000, 1500, 2500, 4000]) {
+      for (const delay of delays) {
         if (delay) await this.#wait(delay);
         this.#checkEpoch(epoch);
         if (this.#pending !== pending || pending.expiresAt <= this.#now()) throw new CloudError("verification_expired");
@@ -664,16 +704,20 @@ export class CloudClient {
         if (!result || typeof result.ready !== "boolean") throw new CloudError("verifier_unavailable");
         if (result.ready) { ready = true; break; }
       }
-      if (!ready) throw new CloudError("verifier_unavailable");
+      if (!ready) throw new CloudError("verifier_unavailable", 503);
     }
     this.#checkEpoch(epoch);
-    if (this.options.isBlocked(challenge.verifierMember)) throw new CloudError("verifier_unavailable");
-    const wire = JSON.stringify({ t: "cloud-verify", v: 1, challengeId: challenge.challengeId, proof: challenge.proof });
-    if (challenge.delivery === "pending") pending.retryProof = { verifierMember: challenge.verifierMember, wire, sent: false };
-    this.options.sendProof(
-      challenge.verifierMember,
-      wire,
-    );
+    this.#sendProof(pending);
+  }
+  #sendProof(pending: PendingIdentity): void {
+    if (this.#pending !== pending || pending.expiresAt <= this.#now()) throw new CloudError("verification_expired");
+    if (this.options.isBlocked(pending.verifierMember)) throw new CloudError("verifier_unavailable");
+    try {
+      this.options.sendProof(pending.verifierMember, pending.wire);
+      pending.proofsSent++;
+    } catch {
+      throw new CloudError("verification_delivery_unavailable", 503);
+    }
   }
   async finishIdentity(): Promise<void> {
     const epoch = this.#epoch;
@@ -819,15 +863,14 @@ export class CloudClient {
           if (xhr.status < 200 || xhr.status >= 300) {
             const code = value && typeof value === "object" && "error" in value && typeof value.error === "string"
               ? value.error : "cloud_request_failed";
+            const retryAfter = retryAfterMs(xhr.getResponseHeader("Retry-After"), this.#now());
             if (xhr.status === 403 && code === "addon_banned" && this.#session === session) this.options.onAddonAccess?.(false);
             if (xhr.status === 401) {
               if (this.#session !== session) { finish(new CloudError("session_changed")); return; }
-              this.#rejectSession(session, path);
+              this.#rejectSession(session, path, retryAfter);
             }
             if (xhr.status >= 500) this.#failure();
-            const retry = xhr.getResponseHeader("Retry-After");
-            const delay = retry === null ? 0 : /^\d+$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - this.#now();
-            finish(new CloudError(code, xhr.status, Number.isFinite(delay) ? Math.max(0, Math.min(delay, 86_400_000)) : 0));
+            finish(new CloudError(code, xhr.status, retryAfter));
             return;
           }
           this.#failures = 0;
@@ -924,16 +967,13 @@ export class CloudClient {
         if (response.status === 403 && code === "addon_banned" && authenticated && this.#session === requestSession) {
           this.options.onAddonAccess?.(false);
         }
+        const retryAfter = retryAfterMs(response.headers.get("Retry-After"), this.#now());
         if (response.status === 401 && authenticated) {
           if (this.#session !== requestSession) throw new CloudError("session_changed");
-          this.#rejectSession(requestSession, path);
+          this.#rejectSession(requestSession, path, retryAfter);
         }
         if (countsForBreaker && response.status >= 500) this.#failure();
-        const retryAfter = response.headers.get("Retry-After");
-        const retryDelay = retryAfter === null ? 0 : /^\d+$/.test(retryAfter)
-          ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - this.#now();
-        throw new CloudError(code, response.status,
-          Number.isFinite(retryDelay) ? Math.max(0, Math.min(retryDelay, 86_400_000)) : 0);
+        throw new CloudError(code, response.status, retryAfter);
       }
       if (countsForBreaker) this.#failures = 0;
       if (authenticated) this.#authenticated(path);
@@ -1193,6 +1233,7 @@ export class CloudClient {
       // can otherwise wait forever, losing all message hints until a tab reload.
       const requestController = new AbortController();
       const signal = AbortSignal.any([controller.signal, this.#lifetime.signal, requestController.signal]);
+      let retryAfter = 0;
       let watchdog: ReturnType<typeof setTimeout> | undefined;
       const armWatchdog = () => {
         clearTimeout(watchdog);
@@ -1211,7 +1252,8 @@ export class CloudClient {
         });
         this.#check();
         if (signal.aborted) break;
-        if (response.status === 401) this.#rejectSession(session, "/v1/events");
+        if (!response.ok) retryAfter = retryAfterMs(response.headers.get("Retry-After"), this.#now());
+        if (response.status === 401) this.#rejectSession(session, "/v1/events", retryAfter);
         if (response.status === 403 && this.#session === session) {
           const error = await response.json() as { error?: string };
           if (!signal.aborted && this.#session === session && error.error === "addon_banned") this.options.onAddonAccess?.(false);
@@ -1226,14 +1268,19 @@ export class CloudClient {
             const part = await reader.read();
             this.#check();
             if (part.done || signal.aborted) break;
-            if (part.value.byteLength) { armWatchdog(); attempt = -1; }
+            if (part.value.byteLength) armWatchdog();
             buffer += decoder.decode(part.value, { stream: true });
             if (buffer.length > 16384) throw new Error("stream_limit");
             let end;
             while ((end = buffer.indexOf("\n\n")) >= 0) {
               const entry = buffer.slice(0, end);
               buffer = buffer.slice(end + 2);
-              if (entry === ": keepalive" && this.#session === session) this.options.onAddonAccess?.(true);
+              // A server can send "ready" and immediately close. Only a heartbeat
+              // establishes that the stream stayed up long enough to reset backoff.
+              if (entry === ": keepalive") {
+                attempt = -1;
+                if (this.#session === session) this.options.onAddonAccess?.(true);
+              }
               if (/^event: addon-banned$/mu.test(entry) && this.#session === session) {
                 this.options.onAddonAccess?.(false);
                 break;
@@ -1259,7 +1306,8 @@ export class CloudClient {
             controller.signal.removeEventListener("abort", done);
             resolve();
           };
-          const timer = setTimeout(done, Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6)));
+          const delay = attempt <= 0 ? 1000 : reconnectDelay(attempt - 1);
+          const timer = setTimeout(done, Math.max(delay, retryAfter));
           controller.signal.addEventListener("abort", done, { once: true });
         });
     }

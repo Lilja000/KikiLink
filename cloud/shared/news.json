@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.0.22",
+    "date": "2026-12-26",
+    "title": "Cloud reconnects automatically",
+    "summary": "KikiLink retries temporary connection problems in the background, even while the window is closed.",
+    "highlights": [
+      "Retries slow down during longer outages. You can see the next retry time in Cloud settings.",
+      "The launcher stays above the arrows, page number and filters in BC's room search.",
+      "The launcher menu stays open after a long press on touchscreens."
+    ]
+  },
+  {
     "version": "2.0.21",
     "date": "2026-12-25",
     "title": "BC Beeps and room search",

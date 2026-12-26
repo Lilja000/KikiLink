@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.22
+
+- KikiLink automatically retries temporary Cloud connection and verification failures, even with the window closed. Retries slow down during longer outages. Cloud settings show the next retry time.
+- The launcher stays visible and clickable over BC's room search arrows, page number and filters.
+- On touchscreens, the launcher menu stays open when you lift your finger after a long press.
+
 ## 2.0.21
 
 - KikiLink keeps your draft if BC would cut a long Beep short. Native reactions appear on the original message and no longer trigger AFK replies.

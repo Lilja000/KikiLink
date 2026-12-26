@@ -652,7 +652,9 @@ export class CloudPanel {
             text:
               this.client.connectionError === "development_allowlist"
                 ? "This BC account is not enabled for the private Cloud test."
-                : "Cloud is temporarily unavailable. You can stay here and try again.",
+                : this.client.reconnectAt
+                  ? "Cloud is temporarily unavailable. KikiLink will retry automatically."
+                  : "Cloud is temporarily unavailable. You can stay here and try again.",
           }),
         );
       card.append(

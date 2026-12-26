@@ -11,6 +11,13 @@ function declaration(selector: string): string {
 }
 
 describe("LinkChat visual safeguards", () => {
+  it("keeps the launcher above BC's room search controls and below the open panel", () => {
+    const zIndex = (selector: string) => Number(declaration(selector).match(/z-index:\s*(\d+)/u)?.[1]);
+    const launcher = zIndex(".kl-launcher");
+    expect(launcher).toBeGreaterThan(10); // BC R135 #chat-search-room-header and #chat-search-search-menu
+    expect(launcher).toBeLessThan(zIndex(".kl-panel"));
+  });
+
   it("keeps profile identity copy below the banner and clamps long names", () => {
     expect(declaration(".kl-addon-profile-identity")).toMatch(/padding-top:\s*56px/u);
     expect(declaration(".kl-addon-profile-identity h2")).toMatch(/-webkit-line-clamp:\s*2/u);
