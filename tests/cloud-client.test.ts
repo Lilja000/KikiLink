@@ -31,6 +31,31 @@ const response = (data: unknown, status = 200) =>
     headers: { "content-type": "application/json" },
   });
 describe("Cloud client account and migration boundaries", () => {
+  it("honors event stream throttling and backs off if the server closes immediately after ready", async () => {
+    vi.useFakeTimers();
+    let streams = 0;
+    const { client } = setup(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/v1/auth/challenges") return response({ challengeId: crypto.randomUUID(), proof: "a".repeat(43),
+        exchange: "b".repeat(43), verifierMember: 909, expiresAt: Date.now() + 180000 });
+      if (path === "/v1/auth/exchange") return response({ memberNumber: 101, token: "t".repeat(43), expiresAt: Date.now() + 3600000 });
+      if (path !== "/v1/events") throw new Error("Unexpected path");
+      if (++streams === 1) return new Response("", { status: 429, headers: { "Retry-After": "90" } });
+      return new Response("event: ready\ndata: {}\n\n");
+    });
+    await client.connect();
+    const release = client.retainEvents();
+    try {
+      await vi.advanceTimersByTimeAsync(89_999);
+      expect(streams).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(streams).toBe(2);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(streams).toBe(2);
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(streams).toBe(3);
+    } finally { release(); client.destroy(); }
+  });
   it("distinguishes a live addon ban and an authenticated ban denial from unrelated permission errors", async () => {
     const onAddonAccess = vi.fn();
     const client = new CloudClient({
